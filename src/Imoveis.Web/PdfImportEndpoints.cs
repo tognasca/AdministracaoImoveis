@@ -78,22 +78,37 @@ static class PdfImportEndpoints
                 if (pages[^1].Length == 0) pages = pages[..^1];
                 if (pages.Length > MaxPages)
                     return Results.BadRequest("Divida o PDF em arquivos de até 100 páginas.");
-                if (pages.Any(page => !string.IsNullOrWhiteSpace(page)))
+                var scannedPages = Enumerable.Range(0, pages.Length)
+                    .Where(index => string.IsNullOrWhiteSpace(pages[index])).ToArray();
+                if (scannedPages.Length == 0 && pages.Length > 0)
                     return Results.Ok(new { pages });
 
-                if (pages.Length is < 1 or > MaxOcrPages)
-                    return Results.BadRequest("Divida PDFs digitalizados em arquivos de até 20 páginas.");
+                var hasDigitalText = scannedPages.Length < pages.Length;
+                var pendingPages = scannedPages.Select(index => index + 1).ToArray();
+                if (scannedPages.Length is < 1 or > MaxOcrPages)
+                    return hasDigitalText
+                        ? Results.Ok(new { pages, pendingPages })
+                        : Results.BadRequest("Divida PDFs digitalizados em arquivos de até 20 páginas.");
                 if (!await OcrSlots.WaitAsync(0, deadline.Token))
-                    return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+                    return hasDigitalText
+                        ? Results.Ok(new { pages, pendingPages })
+                        : Results.StatusCode(StatusCodes.Status429TooManyRequests);
                 try
                 {
                     deadline.CancelAfter(TimeSpan.FromSeconds(60));
-                    var recognized = await RecognizePages(path, pages.Length, deadline.Token);
-                    return recognized.Any(page => !string.IsNullOrWhiteSpace(page))
-                        ? Results.Ok(new { pages = recognized })
-                        : Results.BadRequest("O OCR não encontrou texto legível no PDF.");
+                    await RecognizePages(path, pages, scannedPages, deadline.Token);
+                }
+                catch (Exception error) when (hasDigitalText && !cancellationToken.IsCancellationRequested &&
+                    error is InvalidDataException or OperationCanceledException or System.ComponentModel.Win32Exception)
+                {
+                    // Keep digital text and any pages already recognized if OCR cannot finish.
                 }
                 finally { OcrSlots.Release(); }
+                pendingPages = scannedPages.Where(index => string.IsNullOrWhiteSpace(pages[index]))
+                    .Select(index => index + 1).ToArray();
+                return pendingPages.Length < pages.Length
+                    ? Results.Ok(new { pages, pendingPages })
+                    : Results.BadRequest("O OCR não encontrou texto legível no PDF.");
             }
             finally
             {
@@ -119,14 +134,13 @@ static class PdfImportEndpoints
         finally { File.Delete(path); }
     }
 
-    private static async Task<string[]> RecognizePages(string pdf, int count, CancellationToken ct)
+    private static async Task RecognizePages(string pdf, string[] pages, int[] scannedPages, CancellationToken ct)
     {
         var directory = Directory.CreateTempSubdirectory("imoveis-ocr-");
         try
         {
-            var pages = new string[count];
-            var remaining = MaxTextChars;
-            for (var index = 0; index < count; index++)
+            var remaining = MaxTextChars - pages.Sum(page => page.Length);
+            foreach (var index in scannedPages)
             {
                 var page = (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 var prefix = Path.Combine(directory.FullName, "page");
@@ -136,7 +150,6 @@ static class PdfImportEndpoints
                 remaining -= pages[index].Length;
                 File.Delete(prefix + ".pgm");
             }
-            return pages;
         }
         finally { directory.Delete(recursive: true); }
     }
