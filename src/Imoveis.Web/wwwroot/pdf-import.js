@@ -19,17 +19,18 @@ const mapping = columns.map(([key]) => key);
 export function mountPdfImport(isCurrent) {
   let file, rows = [], information = [], source = '', model = 'generic';
   let busy = false, pricesOnly = false, scrollObserver;
+  let pendingPages = [], pageMethods = [];
   function shell(content) {
     scrollObserver?.disconnect();
     app.innerHTML = adminNav() + '<h2>Tratar PDF de imóveis</h2>' + notice + content;
     bindLogout();
   }
   function choose(message = '') {
-    file = undefined; rows = []; information = []; source = ''; model = 'generic'; pricesOnly = false;
+    file = undefined; rows = []; information = []; source = ''; model = 'generic'; pricesOnly = false; pendingPages = []; pageMethods = [];
     shell('<form id="pdf-upload" class="box"><label>Arquivo PDF<input name="file" type="file" accept=".pdf,application/pdf" required></label>' +
       '<label>Modo de leitura (opcional)<select name="model"><option value="auto">Automático — recomendado para qualquer fornecedor</option>' +
       '<option value="kallas">Tabelão de empreendimentos Kallas e Kazzas</option><option value="generic">Tabelas por cabeçalho e texto corrido</option></select></label>' +
-      '<p class="muted">PDF com texto selecionável, até 8 MB e 100 páginas. O modo automático analisa os blocos e cabeçalhos, sem exigir planilha padrão. Nas tabelas, os cabeçalhos orientam o preenchimento: Valor → Preço, Metragem → Área, Dorms → Dormitórios. Confira os valores na grade antes de importar.</p><button>Extrair texto</button></form>' +
+      '<p class="muted">PDF de até 8 MB e 100 páginas. A leitura por OCR é limitada a 20 páginas digitalizadas por arquivo. O modo automático analisa os blocos e cabeçalhos, sem exigir planilha padrão. Nas tabelas, os cabeçalhos orientam o preenchimento: Valor → Preço, Metragem → Área, Dorms → Dormitórios. Confira os valores na grade antes de importar.</p><button>Extrair texto</button></form>' +
       '<section class="box"><h3>Retomar uma revisão pelo Excel</h3><label>Excel corrigido (.xlsx)<input id="pdf-corrected" type="file" accept=".xlsx"></label><p class="muted">Use a planilha exportada nesta tela para continuar a conferência.</p></section>');
     if (message) report(message);
     app.querySelector('#pdf-corrected').onchange = event => loadCorrections(event.target.files[0]);
@@ -44,12 +45,14 @@ export function mountPdfImport(isCurrent) {
       try {
         const body = new FormData();
         body.append('file',upload);
-        const {pages} = await request(endpoint+'/pdf/extrair','POST',body);
+        const {pages, pendingPages: unreadPages = [], pageMethods: methods = []} = await request(endpoint+'/pdf/extrair','POST',body);
         if (!isCurrent()) return;
         const result = classifyPdfPages(pages,form.elements.model.value);
         model = result.model;
         if (result.properties.length > 1000) throw Error('O PDF tem mais de 1.000 imóveis candidatos. Divida o arquivo.');
         file = upload;
+        pendingPages = unreadPages;
+        pageMethods = methods;
         rows = result.properties.map(row => ({...row, selected:!row.reviewAvailability}));
         await ensurePdfCodes(rows);
         if (model === 'units' || model === 'sales') {
@@ -99,9 +102,12 @@ export function mountPdfImport(isCurrent) {
   function edit() {
     const previousGrid = app.querySelector('.pdf-grid');
     const scrollPosition = {top:previousGrid?.scrollTop ?? 0,left:previousGrid?.scrollLeft ?? 0};
+    const readingLabels = {digital:'Texto do PDF',tesseract:'OCR Tesseract',gocr:'OCR GOCR'};
+    const reading = page => readingLabels[pageMethods[page-1]] ?? '';
     const body = rows.map((row,index) => '<tr data-row="'+index+'"><td data-label="Incluir"><input type="checkbox" data-field="selected" ' +
       (row.selected ? 'checked ' : '') + 'aria-label="Incluir registro '+(index+1)+'"></td><td><button type="button" class="pdf-delete" title="Excluir linha" data-delete-row aria-label="Excluir registro '+(index+1)+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button></td><td class="pdf-row-review"></td><td>' +
-      (row.page ? '<details><summary>Pág. '+row.page+'</summary><pre>'+escape(row.text)+'</pre></details>' : 'Manual') + '</td>' +
+      (row.page ? '<details><summary>Pág. '+row.page+'</summary>'+
+        '<p class="muted">'+reading(row.page)+'</p><pre>'+escape(row.text)+'</pre></details>' : 'Manual') + '</td>' +
       columns.map(([key,label,limit]) => {
         const attributes = ' data-field="'+key+'" maxlength="'+limit+'" aria-label="'+label+' do registro '+(index+1)+'"';
         const value = escape(row.data[key]);
@@ -113,6 +119,8 @@ export function mountPdfImport(isCurrent) {
     shell('<form id="pdf-review"><section class="box"><h3>'+escape(file.name)+'</h3>' +
       '<label>Origem dos códigos<input name="source" required maxlength="100" value="'+escape(source)+'"></label>' +
       '<label><input type="checkbox" name="pricesOnly"'+(pricesOnly ? ' checked' : '')+'> Atualizar apenas os preços de imóveis existentes</label>' +
+      (pendingPages.length ? '<p class="notice" role="status">Páginas sem leitura automática: ' +
+        escape(pendingPages.join(', ')) + '. Confira o PDF original e adicione os registros dessas páginas antes de importar.</p>' : '') +
       '<p class="muted">Use a mesma origem e os mesmos códigos do cadastro anterior.</p>' +
       ((model === 'kallas' || model === 'catalog') ? '<p class="notice">Catálogo com múltiplos empreendimentos. Cada metragem e preço corresponde a uma opção de empreendimento. ' +
       'Os códigos ausentes são gerados automaticamente. Confira a cidade. Entrega, endereço e vagas estão nas observações internas. ' +

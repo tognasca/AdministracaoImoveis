@@ -38,6 +38,35 @@ await call('/api/rota-inexistente', 'GET', undefined, 404);
 assert.match(await (await call('/admin/importacoes')).text(), /src="\/api\/vitrine\/recursos\/js\/app"/);
 await call(admin,'GET',undefined,401);
 await call(login,'POST',{username:'admin',password},204);
+
+// A digital cover followed by an unreadable page must keep its original page positions.
+const pdfObjects = [
+  '<< /Type /Catalog /Pages 2 0 R >>',
+  '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << >> >>',
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  '<< /Length 45 >>\nstream\nBT /F1 16 Tf 20 200 Td (Tabela digital) Tj ET\nendstream'
+];
+let mixedPdf = '%PDF-1.4\n';
+const offsets = pdfObjects.map((object, index) => {
+  const offset = mixedPdf.length;
+  mixedPdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  return offset;
+});
+const xref = mixedPdf.length;
+mixedPdf += `xref\n0 ${pdfObjects.length + 1}\n0000000000 65535 f \n`;
+for (const offset of offsets) mixedPdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
+mixedPdf += `trailer\n<< /Size ${pdfObjects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+const pdfUpload = new FormData();
+pdfUpload.append('file', new Blob([mixedPdf], {type:'application/pdf'}), 'tabela-mista.pdf');
+const extraction = await call('/api/admin/importacoes/pdf/extrair', 'POST', pdfUpload);
+assert.equal(extraction.pages.length, 2);
+assert.match(extraction.pages[0], /Tabela digital/);
+assert.equal(extraction.pages[1].trim(), '');
+assert.deepEqual(extraction.pendingPages, [2]);
+assert.deepEqual(extraction.pageMethods, ['digital', null]);
+
 if (process.env.IMOVEIS_EXPECT_LEGACY_FIXTURE === '1') {
   const legacy = await call('/api/imoveis/00000000-0000-4000-8000-000000000071');
   assert.equal(legacy.data.code,'LEG-1');

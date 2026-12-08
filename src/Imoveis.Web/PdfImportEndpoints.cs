@@ -78,22 +78,37 @@ static class PdfImportEndpoints
                 if (pages[^1].Length == 0) pages = pages[..^1];
                 if (pages.Length > MaxPages)
                     return Results.BadRequest("Divida o PDF em arquivos de até 100 páginas.");
-                if (pages.Any(page => !string.IsNullOrWhiteSpace(page)))
-                    return Results.Ok(new { pages });
+                var scannedPages = Enumerable.Range(0, pages.Length)
+                    .Where(index => string.IsNullOrWhiteSpace(pages[index])).ToArray();
+                var pageMethods = pages.Select(page => string.IsNullOrWhiteSpace(page) ? null : "digital").ToArray();
+                if (scannedPages.Length == 0 && pages.Length > 0)
+                    return Results.Ok(new { pages, pageMethods });
 
-                if (pages.Length is < 1 or > MaxOcrPages)
-                    return Results.BadRequest("Divida PDFs digitalizados em arquivos de até 20 páginas.");
+                var hasDigitalText = scannedPages.Length < pages.Length;
+                var pendingPages = scannedPages.Select(index => index + 1).ToArray();
+                if (scannedPages.Length is < 1 or > MaxOcrPages)
+                    return hasDigitalText
+                        ? Results.Ok(new { pages, pendingPages, pageMethods })
+                        : Results.BadRequest("Divida PDFs digitalizados em arquivos de até 20 páginas.");
                 if (!await OcrSlots.WaitAsync(0, deadline.Token))
-                    return Results.StatusCode(StatusCodes.Status429TooManyRequests);
+                    return hasDigitalText
+                        ? Results.Ok(new { pages, pendingPages, pageMethods })
+                        : Results.StatusCode(StatusCodes.Status429TooManyRequests);
                 try
                 {
                     deadline.CancelAfter(TimeSpan.FromSeconds(60));
-                    var recognized = await RecognizePages(path, pages.Length, deadline.Token);
-                    return recognized.Any(page => !string.IsNullOrWhiteSpace(page))
-                        ? Results.Ok(new { pages = recognized })
-                        : Results.BadRequest("O OCR não encontrou texto legível no PDF.");
+                    await RecognizePages(path, pages, pageMethods, scannedPages, deadline.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Keep digital text and any pages already recognized if OCR cannot finish.
                 }
                 finally { OcrSlots.Release(); }
+                pendingPages = scannedPages.Where(index => string.IsNullOrWhiteSpace(pages[index]))
+                    .Select(index => index + 1).ToArray();
+                return pendingPages.Length < pages.Length
+                    ? Results.Ok(new { pages, pendingPages, pageMethods })
+                    : Results.BadRequest("O OCR não encontrou texto legível no PDF.");
             }
             finally
             {
@@ -119,29 +134,81 @@ static class PdfImportEndpoints
         finally { File.Delete(path); }
     }
 
-    private static async Task<string[]> RecognizePages(string pdf, int count, CancellationToken ct)
+    private static async Task RecognizePages(string pdf, string[] pages, string?[] pageMethods, int[] scannedPages, CancellationToken ct)
     {
         var directory = Directory.CreateTempSubdirectory("imoveis-ocr-");
         try
         {
-            var pages = new string[count];
-            var remaining = MaxTextChars;
-            for (var index = 0; index < count; index++)
+            var recognized = new (string Text, string Method)?[pages.Length];
+            try
             {
-                var page = (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                var prefix = Path.Combine(directory.FullName, "page");
-                await RunOcrTool("pdftoppm",
-                    ["-f", page, "-l", page, "-scale-to", "2400", "-singlefile", "-gray", pdf, prefix], 0, ct);
-                pages[index] = await RunOcrTool("tesseract", [prefix + ".pgm", "stdout", "-l", "por+eng"], remaining, ct);
-                remaining -= pages[index].Length;
-                File.Delete(prefix + ".pgm");
+                await Parallel.ForEachAsync(scannedPages, new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = 2,
+                    CancellationToken = ct
+                }, async (index, token) =>
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(15));
+                    var page = (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    var prefix = Path.Combine(directory.FullName, "page-" + page);
+                    try
+                    {
+                        await RunPdfTool("pdftoppm",
+                            ["-f", page, "-l", page, "-scale-to", "2400", "-singlefile", "-gray", pdf, prefix],
+                            0, timeout.Token);
+                        recognized[index] = await RecognizeImage(prefix + ".pgm", timeout.Token);
+                    }
+                    catch (InvalidDataException)
+                    {
+                        // Keep recognizing other pages when a single page cannot be read.
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                    {
+                        // Leave the timed-out page pending for review.
+                    }
+                    finally { File.Delete(prefix + ".pgm"); }
+                });
             }
-            return pages;
+            finally
+            {
+                var remaining = MaxTextChars - pages.Sum(page => page.Length);
+                foreach (var index in scannedPages)
+                {
+                    if (recognized[index] is not { } result || result.Text.Length > remaining) continue;
+                    pages[index] = result.Text;
+                    pageMethods[index] = result.Method;
+                    remaining -= result.Text.Length;
+                }
+            }
         }
         finally { directory.Delete(recursive: true); }
     }
 
-    private static async Task<string> RunOcrTool(string tool, string[] arguments, int limit, CancellationToken ct)
+    private static async Task<(string Text, string Method)?> RecognizeImage(string image, CancellationToken ct)
+    {
+        (string Tool, string[] Arguments)[] attempts =
+        [
+            ("tesseract", [image, "stdout", "-l", "por+eng"]),
+            ("tesseract", [image, "stdout", "-l", "por+eng", "--psm", "11"]),
+            ("gocr", ["-i", image])
+        ];
+        foreach (var (tool, arguments) in attempts)
+        {
+            try
+            {
+                var text = await RunPdfTool(tool, arguments, MaxTextChars, ct);
+                if (text.Where(char.IsLetterOrDigit).Take(3).Count() == 3) return (text, tool);
+            }
+            catch (Exception error) when (error is InvalidDataException or System.ComponentModel.Win32Exception)
+            {
+                // Try the next configuration or engine if this one cannot read the page.
+            }
+        }
+        return null;
+    }
+
+    internal static async Task<string> RunPdfTool(string tool, string[] arguments, int limit, CancellationToken ct)
     {
         using var process = new Process
         {

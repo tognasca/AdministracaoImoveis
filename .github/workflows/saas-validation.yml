@@ -1,7 +1,7 @@
 name: SaaS branch validation
 on:
   push:
-    branches: [feature/importacao-inteligente-2-0]
+    branches: [main, feature/importacao-inteligente-2-0]
   pull_request:
     paths:
       - 'src/**'
@@ -65,6 +65,8 @@ jobs:
       - name: Seed inaccessible records from a second tenant
         run: |
           docker exec -i "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U imoveis -d imoveis_ci < scripts/fixtures-saas-isolation.sql
+      - name: Install local PDF and OCR tools
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-por tesseract-ocr-eng gocr
       - name: Verify API regressions on the disposable database
         env:
           IMOVEIS_URL: http://127.0.0.1:5099
