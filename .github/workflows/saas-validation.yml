@@ -116,3 +116,42 @@ jobs:
       - name: Show multi-tenant API logs on failure
         if: failure()
         run: cat /tmp/imoveis-multi-ci.log || true
+  docker-backup-restore:
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: imoveis-release-ci
+      POSTGRES_PASSWORD: imoveis_release_ci_password
+      ADMIN_PASSWORD: imoveis_release_ci_admin_password
+      IMOVEIS_ADMIN_PASSWORD: imoveis_release_ci_admin_password
+      IMOVEIS_IMAGE: administracao-imoveis:ci
+      MEDIA_DIRECTORY: ${{ runner.temp }}/imoveis-release-media
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build and start the release image
+        run: |
+          install -d -m 0777 "$MEDIA_DIRECTORY"
+          docker compose up -d --build
+          curl --fail --silent --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:5086/health
+      - name: Seed the demo and back up PostgreSQL, media and keys
+        run: |
+          node scripts/preparar-demonstracao.mjs --base-de-demonstracao
+          scripts/backup-docker.sh "$RUNNER_TEMP/imoveis-release-backup"
+      - name: Verify restoration in a second Compose project
+        env:
+          COMPOSE_PROJECT_NAME: imoveis-rollback-ci
+          IMOVEIS_PORT: 5087
+          MEDIA_DIRECTORY: ${{ runner.temp }}/imoveis-rollback-media
+        run: |
+          install -d -m 0777 "$MEDIA_DIRECTORY"
+          backup="$RUNNER_TEMP/imoveis-release-backup"
+          (cd "$backup" && sha256sum -c SHA256SUMS)
+          docker compose up -d --wait db
+          docker compose exec -T db pg_restore --exit-on-error --single-transaction -U imoveis -d imoveis < "$backup/imoveis.dump"
+          docker compose run --rm --no-deps -T --user root --entrypoint sh web \
+            -c 'tar -xzf - -C / && chown -R app:app /media/imoveis /keys' < "$backup/arquivos.tar.gz"
+          docker compose up -d --no-build web
+          curl --fail --silent --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:5087/health
+          curl --fail --silent 'http://127.0.0.1:5087/api/imoveis?q=DEMO-101' | grep -q DEMO-101

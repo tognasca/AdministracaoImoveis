@@ -13,6 +13,7 @@ services:
       timeout: 4s
       retries: 12
   web:
+    image: ${IMOVEIS_IMAGE:-administracao-imoveis:local}
     build: .
     depends_on:
       db:

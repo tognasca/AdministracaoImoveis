@@ -78,3 +78,44 @@ prefixo do catálogo. As fotos de imóveis usam
 banner retornados pela configuração são relativos à origem da API. Essas
 rotas ficam disponíveis para leitura pública sem credenciais. Cadastros,
 CRM e configurações continuam no painel autenticado da plataforma.
+
+## Matriz de aceite de 08/12/2026
+
+| Entrega | Evidência | Pendência |
+| --- | --- | --- |
+| OCR e recuperação por página | PDFs mistos preservam texto digital e a numeração. Até duas páginas digitalizadas são processadas em paralelo. A API informa as páginas pendentes e a origem da leitura. | OCR gerenciado e retomada durável de lotes após reinício. |
+| Fotografias e conferência visual | Playwright anexa uma imagem extraída de PDF à galeria após exibir a página de origem. A grade de importação mantém o documento original e o trecho de cada candidato. | Sugestão automática de vínculo quando uma página contém vários imóveis. |
+| Retorno de publicação | PostgreSQL e HTTP verificam recebimento, idempotência, ordenação, revogação e isolamento por domínio com um adaptador simulado. Configurações apresenta o último resultado por anúncio. | Ativação no Canal Pro depende do contrato de retorno e do acesso de homologação. Imovelweb e outros portais exigem a especificação e o acesso de testes de cada provedor. |
+| Integrações em Configurações | Playwright verifica navegação para Canais de publicação, emissão e revogação de chave. VRSync, catálogo externo e WhatsApp da vitrine ficam em Configurações. | Cadastro e execução de novos conectores por configuração. |
+| Importação, exportação e sincronização | Parsers PDF/XLSX e formatos estruturados. PostgreSQL valida deduplicação por origem e código, exportação e alterações de galeria via cursor JSON. A interface exporta XLSX e permite salvar o relatório em PDF. | Agendamento de importações externas e reconciliação de cadastros com portais. |
+| CRM, WhatsApp e API externa | Playwright valida fila, histórico, link de WhatsApp e vitrine estática em outra origem. PostgreSQL valida captação, visita e chave do catálogo por imobiliária. | Mensagens pela API da Meta dependem de conta empresarial e acesso de homologação. |
+| Luxury e responsividade | Playwright verifica CRM em 1366, 768 e 390 px, prévia da vitrine e tema escuro. | Aceite visual com o cliente em dispositivos reais. |
+| Segurança e isolamento | PostgreSQL 17 com migração de registros legados e dois domínios. Isolamento de sessão, imóveis, mídia, CRM, importação, exportação e chaves. | Validação com proxy HTTPS e domínios reais. |
+| Demonstração, backup e rollback | Demonstração com venda, locação e CRM. Restauração de banco e mídia em destino novo, com hashes, login, foto pública e lead verificados. | Execução do job Compose completo e restauração com dados representativos do cliente. |
+
+A meta de 10/12/2026 é concluir o aceite operacional da instalação do
+cliente. Em 11/12/2026 ficam a apresentação e a janela de contingência.
+As dependências da tabela exigem validação com cada provedor antes da
+ativação.
+
+## Contrato do adaptador de retorno VRSync
+
+Em **Configurações → Canais de publicação**, salve o feed e gere a chave
+de retorno. Armazene o segredo no adaptador. Envie `POST` para
+`https://DOMINIO-DA-IMOBILIARIA/integracoes/olx/retorno` com
+`Authorization: Bearer CHAVE_DE_RETORNO` e `Content-Type: application/json`.
+
+```json
+{
+  "propertyId": "00000000-0000-4000-8000-000000000001",
+  "processedAt": "2026-12-08T15:00:00Z",
+  "status": "published",
+  "detail": "Anúncio aprovado"
+}
+```
+
+Use o `ListingID` do feed e o horário do processamento informado pelo
+portal. O adaptador traduz o resultado para `published`, `rejected` ou
+`removed`. O detalhe é opcional e tem até 500 caracteres. Respostas 204
+incluem reenvios e eventos fora de ordem. O administrador pode trocar ou
+revogar a chave.

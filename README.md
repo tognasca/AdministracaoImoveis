@@ -41,14 +41,14 @@ O modo Development permite a autenticação por HTTP no endereço local. A porta
 - `compose.yaml` sobe banco e aplicação. O volume database contém o banco e o volume keys contém as chaves das sessões. As fotos ficam na pasta montada pelo usuário.
 - O URL do imóvel usa um UUID imutável. Origem e código têm unicidade independente de maiúsculas e minúsculas.
 - O limite da galeria é imposto no banco. O álbum externo é um link opcional que abre o endereço de origem.
-- A aplicação começa com o banco vazio. As fotos fictícias da demonstração não estão incluídas.
-- Para backup, copie o banco com pg_dump e a pasta de mídia para um destino separado. Coordenar as cópias em uma janela sem alterações ajuda a manter a consistência entre registros e fotos.
+- A aplicação começa com o banco vazio. Para carregar um catálogo fictício, use o roteiro de [demonstração e operação Docker](docs/operacao-docker.md).
+- O [roteiro de operação Docker](docs/operacao-docker.md) inclui backup consistente do banco, da mídia e das chaves, além da restauração em um projeto separado.
 
 ## Importação e usuários
 
 No painel, clique em **Importar arquivo** ou acesse http://localhost:5086/admin/importacoes. Após entrar, escolha XLSX, CSV, TXT, JSON ou XML. O JSON aceita uma lista de objetos ou a chave `properties` da exportação. O XML aceita a estrutura `imoveis/imovel` da exportação. Os arquivos entram na revisão de mapeamento. O feed VRSync pode usar extensão XML ou VRSYNC e importa anúncios de venda com preço em reais. A revisão informa quantos anúncios de outras modalidades foram ignorados. Selecione a origem, revise o mapeamento e confirme o lote. Clique em **Salvar mapeamento agora** para gravar a configuração, ou marque a opção de salvar antes de revisar. A lista **Mapeamentos salvos** consulta o banco ao abrir Importações. O painel exibe as últimas 30 falhas de confirmação de lote e extração de PDF da imobiliária, com data, operação e código HTTP. Ao confirmar um lote, o arquivo original fica no PostgreSQL e pode ser baixado no histórico. A primeira aba do XLSX é usada e a primeira linha contém os cabeçalhos. Arquivos delimitados devem ser UTF-8. Uma coluna vazia preserva o conteúdo do cadastro existente. Novos imóveis entram como rascunho. O sistema preserva a identidade, o álbum, as fotos e o estado de publicação dos imóveis atualizados.
 
-Em **Importar imóveis → Exportar catálogo**, baixe até 5.000 imóveis da imobiliária atual em JSON, CSV, XML ou Excel. O Excel mantém códigos como texto e inclui os dados do catálogo. Use **Imprimir ou salvar PDF** para abrir a versão de impressão e selecione **Salvar como PDF** no navegador.
+Em **Importar imóveis → Exportar catálogo**, baixe até 5.000 imóveis da imobiliária atual em JSON, CSV, TXT delimitado, XML ou Excel. O Excel mantém códigos como texto e inclui os dados do catálogo. A exportação JSON devolve um `cursor` com `since` e `afterId`. Use os dois parâmetros para continuar uma página. Para consultas periódicas, releia uma janela sobreposta com `since` e aplique as alterações por ID e data, incluindo as mudanças de galeria. Use **Imprimir ou salvar PDF** para abrir a versão de impressão e selecione **Salvar como PDF** no navegador.
 
 O administrador cadastra operadores na tela **Usuários**. Operadores gerenciam imóveis e importações. Apenas administradores gerenciam contas.
 
@@ -66,7 +66,7 @@ node scripts/verificar-integracao.mjs
 Remove-Item Env:IMOVEIS_ADMIN_PASSWORD
 ```
 
-A homologação final inclui navegador no celular com HTTPS, dados reais do cliente, capacidade do disco e restauração do backup. OLX e Imovelweb pertencem à etapa futura de integração com portais. As telas são HTML e JavaScript servidos pelo ASP.NET Core.
+Consulte a [matriz de aceite](docs/saas-release-checklist.md) para acompanhar a homologação. Em **Configurações → Canais de publicação**, configure o feed OLX/VRSync, o retorno pelo adaptador e a chave do catálogo externo.
 
 ### Menu público
 
@@ -74,7 +74,7 @@ Em **Menu da vitrine**, crie categorias, altere nomes, posições e visibilidade
 
 ### Tratar PDF
 
-No painel, abra **Tratar PDF** para extrair texto selecionável de um arquivo de até 8 MB e 100 páginas. A tela sugere imóveis a partir de colunas reconhecidas e de trechos com referências, títulos e preços. Revise a grade, consulte a página de origem e use **Usar na grade** para recuperar um trecho separado como informativo. A prévia compara o código e a origem com os cadastros existentes. O PDF original fica no histórico após a confirmação. Quando o PDF inteiro não contém texto selecionável, o servidor usa OCR local em português e inglês para até 20 páginas. A revisão da grade continua obrigatória.
+No painel, abra **Tratar PDF** para extrair texto selecionável de um arquivo de até 8 MB e 100 páginas. A tela sugere imóveis a partir de colunas reconhecidas e de trechos com referências, títulos e preços. Revise a grade, consulte a página de origem e use **Usar na grade** para recuperar um trecho separado como informativo. A prévia compara o código e a origem com os cadastros existentes. O PDF original fica no histórico após a confirmação. Nas páginas sem texto selecionável, o servidor tenta Tesseract em português e inglês e, se necessário, GOCR. Até 20 páginas digitalizadas são processadas, duas por vez. A grade preserva a numeração original, identifica a origem da leitura e sinaliza páginas pendentes. Em **Imóveis → Fotos → Adicionar fotos de um PDF**, confira as imagens incorporadas pela página de origem e selecione as que pertencem ao imóvel aberto.
 
 O campo **Modelo de leitura** permite identificar automaticamente o Tabelão Kallas e Kazzas ou usar o leitor genérico. Nesse tabelão, cada opção de metragem e preço gera uma linha candidata. Entrega, endereço e vagas ficam nas observações internas. Preços no formato 240,000.00 são convertidos para o valor numérico correspondente. Intervalos de área e cidades exigem revisão. Códigos ausentes são gerados automaticamente e podem ser editados. O reconhecimento é uma sugestão, pois o formato dos PDFs pode mudar.
 
