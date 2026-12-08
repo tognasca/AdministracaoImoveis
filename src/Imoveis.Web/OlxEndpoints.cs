@@ -4,8 +4,10 @@ using Npgsql;
 
 static class OlxEndpoints
 {
-    private sealed record FeedInput(string? Origin, string? Email, string? ContactName, string? Phone, bool Enabled);
+    private sealed record FeedInput(string? Origin, string? Email, string? ContactName, string? Phone, bool Enabled, bool CallbackConfigured = false);
     private sealed record ListingInput(string? Zip, string? State, string? Description);
+    private sealed record ListingSettings(string? Zip, string? State, string? Description,
+        string? ResultStatus = null, DateTime? ResultAt = null, string? ResultDetail = null);
     private static readonly XNamespace Ns = "http://www.vivareal.com/schemas/1.0/VRSync";
     private const string Eligible = """
         p.status='Publicado' AND p.price>0 AND p.size>0
@@ -39,7 +41,7 @@ static class OlxEndpoints
                 email.Length > 254 || !MailAddress.TryCreate(email,out var address) || address.Address!=email)
                 return Results.BadRequest("Informe a URL HTTPS da vitrine, nome, telefone e e-mail de contato.");
             await using var cmd = db.CreateCommand("""
-                INSERT INTO olx_feeds VALUES (@tenant,@origin,@email,@name,@phone,@enabled)
+                INSERT INTO olx_feeds (tenant_id,origin,email,contact_name,phone,enabled) VALUES (@tenant,@origin,@email,@name,@phone,@enabled)
                 ON CONFLICT (tenant_id) DO UPDATE SET origin=EXCLUDED.origin,email=EXCLUDED.email,contact_name=EXCLUDED.contact_name,phone=EXCLUDED.phone,enabled=EXCLUDED.enabled
                 """);
             cmd.Parameters.AddWithValue("tenant",tenant.Id);
@@ -61,11 +63,12 @@ static class OlxEndpoints
                 !states.Contains(" "+state+" ",StringComparison.Ordinal) || description.Length is < 50 or > 3000 || description.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t')))
                 return Results.BadRequest("Informe CEP, UF e uma descrição pública com 50 a 3.000 caracteres.");
             await using var cmd = db.CreateCommand("""
-                INSERT INTO olx_listings SELECT @tenant,p.id,@zip,@state,@description
+                INSERT INTO olx_listings (tenant_id,property_id,zip,state,description) SELECT @tenant,p.id,@zip,@state,@description
                 FROM properties p WHERE p.tenant_id=@tenant AND p.id=@id AND
                 """+" "+Eligible+"""
                 
-                ON CONFLICT(tenant_id,property_id) DO UPDATE SET zip=EXCLUDED.zip,state=EXCLUDED.state,description=EXCLUDED.description
+                ON CONFLICT(tenant_id,property_id) DO UPDATE SET zip=EXCLUDED.zip,state=EXCLUDED.state,description=EXCLUDED.description,
+                    submitted_at=clock_timestamp(),result_status=NULL,result_at=NULL,result_detail=NULL
                 """);
             cmd.Parameters.AddWithValue("tenant",tenant.Id);
             cmd.Parameters.AddWithValue("id",id);
@@ -77,12 +80,14 @@ static class OlxEndpoints
         });
         group.MapGet("/imoveis/{id:guid}", async (Guid id,NpgsqlDataSource db,TenantContext tenant,CancellationToken ct) =>
         {
-            await using var cmd = db.CreateCommand("SELECT zip,state,description FROM olx_listings WHERE tenant_id=@tenant AND property_id=@id");
+            await using var cmd = db.CreateCommand("SELECT zip,state,description,result_status,result_at,result_detail FROM olx_listings WHERE tenant_id=@tenant AND property_id=@id");
             cmd.Parameters.AddWithValue("tenant",tenant.Id);
             cmd.Parameters.AddWithValue("id",id);
             await using var reader=await cmd.ExecuteReaderAsync(ct);
-            return Results.Ok(await reader.ReadAsync(ct) ? new ListingInput(reader.GetString(0),reader.GetString(1),reader.GetString(2)) :
-                new ListingInput(null,null,null));
+            return Results.Ok(await reader.ReadAsync(ct) ? new ListingSettings(reader.GetString(0),reader.GetString(1),reader.GetString(2),
+                reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetDateTime(4),
+                reader.IsDBNull(5) ? null : reader.GetString(5)) :
+                new ListingSettings(null,null,null));
         });
         group.MapDelete("/imoveis/{id:guid}", async (Guid id,NpgsqlDataSource db,TenantContext tenant,CancellationToken ct) =>
         {
@@ -93,14 +98,15 @@ static class OlxEndpoints
             return Results.NoContent();
         });
         app.MapGet("/integracoes/olx/feed.xml", Export);
+        PortalFeedback.Map(app, group);
     }
 
     private static async Task<FeedInput?> GetFeed(NpgsqlDataSource db,Guid tenant,CancellationToken ct)
     {
-        await using var cmd = db.CreateCommand("SELECT origin,email,contact_name,phone,enabled FROM olx_feeds WHERE tenant_id=@tenant");
+        await using var cmd = db.CreateCommand("SELECT origin,email,contact_name,phone,enabled,callback_key_hash IS NOT NULL FROM olx_feeds WHERE tenant_id=@tenant");
         cmd.Parameters.AddWithValue("tenant",tenant);
         await using var reader=await cmd.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? new(reader.GetString(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetBoolean(4)) : null;
+        return await reader.ReadAsync(ct) ? new(reader.GetString(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetBoolean(4),reader.GetBoolean(5)) : null;
     }
 
     private static async Task<IResult> Export(NpgsqlDataSource db,TenantContext tenant,CancellationToken ct)

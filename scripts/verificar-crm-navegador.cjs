@@ -4,7 +4,10 @@ const {chromium} = require('playwright');
   const base = process.env.IMOVEIS_URL ?? 'http://127.0.0.1:5099';
   const password = process.env.IMOVEIS_ADMIN_PASSWORD;
   assert(password, 'Configure IMOVEIS_ADMIN_PASSWORD.');
-  const browser = await chromium.launch();
+  const stamp = Date.now();
+  const leadName = 'Contato navegador '+stamp;
+  const queueName = 'Contato da fila '+stamp;
+  const browser = await chromium.launch({executablePath:process.env.IMOVEIS_CHROMIUM || undefined});
   try {
     const page = await browser.newPage({viewport:{width:1366,height:900}});
     await page.goto(new URL('/admin',base).href);
@@ -13,13 +16,13 @@ const {chromium} = require('playwright');
     await page.getByRole('link',{name:'CRM',exact:true}).click();
     await page.getByText('Novo contato',{exact:true}).click();
     const form = page.locator('#lead-new');
-    await form.locator('[name=name]').fill('Contato navegador');
+    await form.locator('[name=name]').fill(leadName);
     await form.locator('[name=assignedTo]').selectOption({label:'admin'});
     await form.getByRole('searchbox').fill('LEG-1');
     await form.getByRole('button',{name:'Buscar imóvel'}).click();
     await form.locator('[name=propertyId]').selectOption({label:'LEG-1 · Casa anterior'});
     await form.getByRole('button',{name:'Adicionar contato'}).click();
-    const lead = page.locator('.crm-lead').filter({hasText:'Contato navegador'});
+    const lead = page.locator('.crm-lead').filter({hasText:leadName});
     await lead.waitFor();
     await lead.locator('[name=status]').selectOption('visit');
     await lead.getByRole('button',{name:'Salvar'}).click();
@@ -27,22 +30,22 @@ const {chromium} = require('playwright');
     await lead.locator('ol').getByText(/Visita/).waitFor();
     const fixture = await page.request.post(base+'/api/admin/crm/leads',{
       headers:{'X-Imoveis-Action':'1'},
-      data:{name:'Contato da fila',phone:'(11) 99999-1234',status:'new',
+      data:{name:queueName,phone:'(11) 99999-1234',status:'new',
         propertyId:'00000000-0000-4000-8000-000000000071'}
     });
     assert.equal(fixture.status(),201);
     const filters = page.locator('#crm-filters');
     await filters.locator('[name=queue]').selectOption('true');
     await filters.getByRole('button',{name:'Aplicar filtros'}).click();
-    await page.locator('.crm-inbox-item').filter({hasText:'Contato da fila'}).click();
-    const queued = page.locator('.crm-lead').filter({hasText:'Contato da fila'});
+    await page.locator('.crm-inbox-item').filter({hasText:queueName}).click();
+    const queued = page.locator('.crm-lead').filter({hasText:queueName});
     await queued.getByText('Chegou agora').waitFor();
     assert.equal(await lead.count(),0);
     const whatsapp = new URL(await queued.getByRole('link',{name:'WhatsApp'}).getAttribute('href'));
     assert.equal(whatsapp.pathname,'/5511999991234');
     assert.match(whatsapp.searchParams.get('text'),/LEG-1/);
     await filters.locator('[name=queue]').selectOption('false');
-    await filters.getByRole('searchbox').fill('Contato navegador');
+    await filters.getByRole('searchbox').fill(leadName);
     await filters.getByRole('button',{name:'Aplicar filtros'}).click();
     await lead.waitFor();
     assert.equal(await queued.count(),0);
@@ -54,6 +57,60 @@ const {chromium} = require('playwright');
       assert(await lead.getByRole('button',{name:'Salvar'}).isVisible());
       console.log('Chromium: CRM utilizável em '+width+' px.');
     }
+    const photoHome = await page.request.post(base+'/api/admin/imoveis',{
+      headers:{'X-Imoveis-Action':'1'},
+      data:{code:'FOTO-'+Date.now(),source:'Playwright',title:'Imóvel para galeria de PDF',kind:'Casa',
+        district:'Centro',city:'Cotia',price:450000,bedrooms:2,size:80,status:'Rascunho',version:0}
+    });
+    assert.equal(photoHome.status(),201);
+    const {id:photoHomeId} = await photoHome.json();
+    await page.goto(new URL('/#editar/'+photoHomeId,base).href);
+    await page.getByRole('button',{name:'Fotos',exact:true}).click();
+    await page.getByText('Adicionar fotos de um PDF',{exact:true}).click();
+    const drawing = 'q 100 0 0 100 0 0 cm /Im0 Do Q';
+    const image = 'FF000000FF000000FFFFFFFF>';
+    const objects = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>',
+      `<< /Length ${drawing.length} >>\nstream\n${drawing}\nendstream`,
+      `<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length ${image.length} >>\nstream\n${image}\nendstream`
+    ];
+    let pdf = '%PDF-1.4\n';
+    const offsets = objects.map((object,index) => {
+      const offset = pdf.length;
+      pdf += `${index+1} 0 obj\n${object}\nendobj\n`;
+      return offset;
+    });
+    const xref = pdf.length;
+    pdf += `xref\n0 ${objects.length+1}\n0000000000 65535 f \n`;
+    for (const offset of offsets) pdf += `${String(offset).padStart(10,'0')} 00000 n \n`;
+    pdf += `trailer\n<< /Root 1 0 R /Size ${objects.length+1} >>\nstartxref\n${xref}\n%%EOF\n`;
+    await page.getByLabel('PDF de origem').setInputFiles({name:'fotos.pdf',mimeType:'application/pdf',buffer:Buffer.from(pdf)});
+    await page.getByRole('img',{name:'Imagem extraída da página 1'}).evaluate(img => img.decode());
+    await page.getByRole('button',{name:'Adicionar à galeria'}).click();
+    await page.locator('#gallery [data-photo] img').evaluate(img => img.decode());
+    assert.equal(await page.locator('#gallery [data-photo]').count(),1);
+    console.log('Chromium: imagem extraída de PDF, conferida pela página e anexada ao imóvel.');
+    await page.goto(new URL('/admin/importacoes',base).href);
+    await page.getByRole('link',{name:'Configurar canais de publicação'}).click();
+    await page.getByRole('heading',{name:'Publicar imóveis na OLX (VRSync)'}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Canais de publicação'}).getAttribute('aria-pressed'),'true');
+    const feed = page.locator('#olx-feed');
+    await feed.locator('[name=origin]').fill('https://imoveis.demo.test');
+    await feed.locator('[name=contactName]').fill('Contato de homologação');
+    await feed.locator('[name=email]').fill('portal@example.test');
+    await feed.locator('[name=phone]').fill('11999991234');
+    await feed.getByRole('button',{name:'Salvar configuração'}).click();
+    await page.getByText('Configuração salva.',{exact:true}).waitFor();
+    const callback = page.locator('#olx-callback');
+    await callback.getByText('Retorno de publicação',{exact:true}).click();
+    await callback.getByRole('button',{name:'Gerar chave de retorno'}).click();
+    await callback.getByText('Chave criada. Copie para a integração.').waitFor();
+    assert.match(await callback.getByRole('textbox',{name:/Chave de retorno/}).inputValue(),/^[0-9A-F]{64}$/);
+    page.once('dialog',dialog => dialog.accept());
+    await callback.getByRole('button',{name:'Revogar chave'}).click();
+    await callback.getByText('Chave revogada.',{exact:true}).waitFor();
     await page.goto(new URL('/#configuracoes',base).href);
     const theme = page.locator('#template-form select[name=template]');
     await theme.selectOption('boutique');

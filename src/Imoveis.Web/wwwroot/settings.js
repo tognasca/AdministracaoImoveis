@@ -3,8 +3,11 @@ import {storefrontTheme} from './storefront-theme.js';
 import {request} from './api.js';
 import {adminNav, bindLogout, getSession, sectionNav, bindSections} from './admin-ui.js';
 import {optimizeImage} from './image.js';
+import {mountOlx} from './olx-settings.js';
+import {integrationKeyControls, bindIntegrationKey} from './integration-key.js';
 
 const endpoint = '/api/admin/vitrine/';
+const catalogKeyPath = '/api/admin/integracoes/catalogo/chave';
 const images = [
   {key:'logo', title:'Logo do site', label:'Logo', size:512},
   {key:'banner', title:'Imagem do banner principal', label:'Banner', size:1920}
@@ -25,6 +28,7 @@ export async function showSettings(isCurrent, activeSection = "settings-identity
   const themes = allowed ? await request(endpoint + 'tema/editor') : null;
   const selectedTheme = themes?.draft ?? themes?.published;
   const external = allowed ? await request(endpoint + 'publicacao-externa') : null;
+  const catalogAccess = allowed ? await request(catalogKeyPath) : null;
   if (!isCurrent()) return;
 
   const sections = [['settings-identity','Identidade e vitrine'],['settings-team','Equipe'],['settings-channels','Canais de publicação']];
@@ -58,8 +62,8 @@ export async function showSettings(isCurrent, activeSection = "settings-identity
       images.map(asset => imageForm(asset, asset.key === 'banner' ? settings.defaultBanner : settings[asset.key])).join('')+'</div>'+
       '<section class="box" id="settings-team"><h3>Equipe e acesso</h3>'+
       '<a class="btn alt" href="/#usuarios">Gerenciar usuários e permissões</a></section>'+
-      '<div id="settings-channels"><section class="box"><h3>Catálogo para sites parceiros</h3>'+
-      '<a class="btn alt" href="/docs/catalogo" target="_blank" rel="noopener noreferrer">Abrir documentação da API</a></section>'+
+      '<div id="settings-channels"><section class="box" id="olx-integration" hidden></section><section class="box" id="catalog-integration"><h3>Catálogo para sites parceiros</h3>'+
+      '<a class="btn alt" href="/docs/catalogo" target="_blank" rel="noopener noreferrer">Abrir documentação da API</a>'+integrationKeyControls(catalogAccess.configured,'do catálogo')+'</section>'+
       (external?.enabled ? '<section class="box"><h3>Vitrine na sua hospedagem</h3>'+
         '<p>Baixe o pacote para usar o catálogo e a identidade da imobiliária no seu domínio.</p>'+
         '<a class="btn" href="/api/admin/vitrine/pacote" download>Baixar arquivos da vitrine</a></section>' : '')+'</div>' :
@@ -68,6 +72,8 @@ export async function showSettings(isCurrent, activeSection = "settings-identity
   if (!allowed) return;
   const nav = app.querySelector('.workspace-sections');
   bindSections(nav,activeSection);
+  mountOlx(app.querySelector('#olx-integration'),isCurrent);
+  bindIntegrationKey(app.querySelector('#catalog-integration'),catalogKeyPath,catalogAccess.configured,'do catálogo','token');
 
   async function change(action, message) {
     const controls = [...app.querySelectorAll('#template-form :is(button,input,select), #brand-form :is(button,input,select), #logo-form :is(button,input,select), #banner-form :is(button,input,select), #hero-settings :is(button,input,select)')];

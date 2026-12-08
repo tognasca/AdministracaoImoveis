@@ -3,7 +3,7 @@ import {mountPdfImport} from './pdf-import.js';
 import {mountImport} from './imports.js';
 import {app, escape, link, notice, report} from './ui.js';
 import {request} from './api.js';
-import {adminNav, bindLogout, login, setSession} from './admin-ui.js';
+import {adminNav, bindLogout, getSession, login, setSession} from './admin-ui.js';
 import {adminListing,adminOverview} from './catalog.js';
 import {storefront, details} from './storefront.js';
 import {editor} from './editor.js';
@@ -46,13 +46,13 @@ async function render() {
     } else if (route === 'menu') {
       await manageMenu(isCurrent);
     } else if (route === 'configuracoes') {
-      await showSettings(isCurrent);
+      await showSettings(isCurrent,new URLSearchParams(query).get('secao') === 'canais' ? 'settings-channels' : undefined);
     } else if (route === 'usuarios') {
       await staff(isCurrent);
     } else if (route === 'pdf') {
       mountPdfImport(isCurrent);
     } else if (route === 'importar') {
-      if (isCurrent()) mountImport({app,request,escape,notice,report,adminNav,bindLogout,isCurrent});
+      if (isCurrent()) mountImport({app,request,escape,notice,report,adminNav,bindLogout,isCurrent,administrator:getSession()?.administrator});
     } else if (route === 'editar') {
       if (isCurrent()) await editor(id,isCurrent);
     } else if (route === 'painel') {

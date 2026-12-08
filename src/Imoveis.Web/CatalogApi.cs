@@ -71,6 +71,12 @@ static class CatalogApi
         });
 
         var credentials = admin.MapGroup("/integracoes/catalogo").RequireAuthorization(policy => policy.RequireRole("Administrador"));
+        credentials.MapGet("/chave", async (NpgsqlDataSource db, TenantContext tenant, CancellationToken ct) =>
+        {
+            await using var query = db.CreateCommand("SELECT EXISTS(SELECT 1 FROM catalog_api_access WHERE tenant_id=@tenant)");
+            query.Parameters.AddWithValue("tenant", tenant.Id);
+            return Results.Ok(new { configured = await query.ExecuteScalarAsync(ct) is true });
+        });
         credentials.MapPost("/chave", Rotate);
         credentials.MapDelete("/chave", Revoke);
 
