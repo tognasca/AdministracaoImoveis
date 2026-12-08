@@ -124,7 +124,6 @@ jobs:
       ADMIN_PASSWORD: imoveis_release_ci_admin_password
       IMOVEIS_ADMIN_PASSWORD: imoveis_release_ci_admin_password
       IMOVEIS_IMAGE: administracao-imoveis:ci
-      MEDIA_DIRECTORY: ${{ runner.temp }}/imoveis-release-media
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -132,6 +131,8 @@ jobs:
           node-version: '24'
       - name: Build and start the release image
         run: |
+          export MEDIA_DIRECTORY="$RUNNER_TEMP/imoveis-release-media"
+          echo "MEDIA_DIRECTORY=$MEDIA_DIRECTORY" >> "$GITHUB_ENV"
           install -d -m 0777 "$MEDIA_DIRECTORY"
           docker compose up -d --build
           curl --fail --silent --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:5086/health
@@ -143,8 +144,8 @@ jobs:
         env:
           COMPOSE_PROJECT_NAME: imoveis-rollback-ci
           IMOVEIS_PORT: 5087
-          MEDIA_DIRECTORY: ${{ runner.temp }}/imoveis-rollback-media
         run: |
+          export MEDIA_DIRECTORY="$RUNNER_TEMP/imoveis-rollback-media"
           install -d -m 0777 "$MEDIA_DIRECTORY"
           backup="$RUNNER_TEMP/imoveis-release-backup"
           (cd "$backup" && sha256sum -c SHA256SUMS)
