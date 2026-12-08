@@ -107,8 +107,12 @@ try {
   assert((await call(leads + '?status=visit')).some(item =>
     item.id === leadId && item.propertyId === id && item.assignedTo === operatorId));
   const exports = '/api/admin/exportacoes/imoveis?format=';
-  assert((await call(exports + 'json')).properties.some(item => item.id === id));
-  for (const format of ['csv', 'xml']) {
+  const snapshot = await call(exports + 'json');
+  assert(snapshot.properties.some(item => item.id === id));
+  const cursor = '&'+new URLSearchParams(snapshot.cursor);
+  assert(!(await call(exports + 'json'+cursor)).properties.some(item => item.id === id));
+  await call(exports + 'json&afterId='+id, 'GET', undefined, 400);
+  for (const format of ['csv', 'txt', 'xml', 'impressao']) {
     assert((await (await call(exports + format)).text()).includes(code));
   }
   assert.deepEqual(await call(storefront), []);
@@ -123,6 +127,8 @@ try {
   await call(admin+'/'+id+'/fotos','POST',upload(),409);
   let home = await call(admin+'/'+id);
   assert.equal(home.photos.length,5);
+  const delta = (await call(exports + 'json'+cursor)).properties.find(item => item.id === id);
+  assert.equal(delta?.photos.length,5);
   assert.equal(home.data.notes,data.notes);
   assert.equal(home.data.zone,data.zone);
   await call(admin+'/'+id+'/fotos/'+home.photos[4]+'/capa','PUT',undefined,204);

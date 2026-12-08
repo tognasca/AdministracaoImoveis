@@ -150,7 +150,7 @@ export function mountImport(ui) {
     const exports = '/api/admin/exportacoes/imoveis?limit=5000&format=';
     app.insertAdjacentHTML('beforeend','<section class="box"><h3>Exportar catálogo</h3>'+
       '<p>Até 5.000 imóveis por arquivo.</p><div class="row">'+
-      ['json','csv','xml'].map(format => '<a download="imoveis.'+format+'" href="'+exports+format+'">'+format.toUpperCase()+'</a>').join('')+
+      ['json','csv','txt','xml'].map(format => '<a download="imoveis.'+format+'" href="'+exports+format+'">'+format.toUpperCase()+'</a>').join('')+
       '<a target="_blank" rel="noopener" href="'+exports+'impressao">Imprimir ou salvar PDF</a>'+
       '<button type="button" class="alt" id="catalog-xlsx">Baixar Excel</button></div></section>');
     const excelButton = app.querySelector('#catalog-xlsx');

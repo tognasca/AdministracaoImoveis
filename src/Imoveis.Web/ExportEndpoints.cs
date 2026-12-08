@@ -15,7 +15,7 @@ static class ExportEndpoints
     public static void Map(RouteGroupBuilder admin)
     {
         admin.MapGet("/exportacoes/imoveis", Export);
-        admin.MapGet("/exportacoes/formatos", () => Results.Ok(new[] { "json", "csv", "xml", "impressao" }));
+        admin.MapGet("/exportacoes/formatos", () => Results.Ok(new[] { "json", "csv", "txt", "xml", "impressao" }));
     }
 
     // Prevent spreadsheet formula execution when users open CSV files.
@@ -25,12 +25,14 @@ static class ExportEndpoints
         return trimmed.Length > 0 && "=+-@".Contains(trimmed[0]) ? "'" + value : value;
     }
 
-    private static async Task<IResult> Export(HttpRequest request, NpgsqlDataSource db, TenantContext tenant,
-        string? format, DateTimeOffset? since, int? limit, CancellationToken ct)
+    private static async Task<IResult> Export(NpgsqlDataSource db, TenantContext tenant,
+        string? format, DateTimeOffset? since, Guid? afterId, int? limit, CancellationToken ct)
     {
         var type = (format ?? "json").Trim().ToLowerInvariant();
-        if (type is not ("json" or "csv" or "xml" or "impressao"))
-            return Results.BadRequest("Formato disponível: json, csv, xml ou impressao.");
+        if (type is not ("json" or "csv" or "txt" or "xml" or "impressao"))
+            return Results.BadRequest("Formato disponível: json, csv, txt, xml ou impressao.");
+        if (afterId.HasValue && !since.HasValue)
+            return Results.BadRequest("Informe a data do cursor junto com o identificador.");
         if (limit is < 1 or > 5000)
             return Results.BadRequest("O limite deve estar entre 1 e 5000.");
         var max = limit ?? 500;
@@ -40,11 +42,15 @@ static class ExportEndpoints
                    COALESCE(jsonb_agg(jsonb_build_object('id',f.id,'slot',f.slot)
                      ORDER BY f.slot) FILTER (WHERE f.id IS NOT NULL),'[]'::jsonb)::text
             FROM properties p LEFT JOIN photos f ON f.property_id=p.id
-            WHERE p.tenant_id=@tenant AND (@since IS NULL OR p.modified_at >= @since)
+            WHERE p.tenant_id=@tenant AND (
+                @since IS NULL OR p.modified_at > @since OR
+                (p.modified_at = @since AND (@after IS NULL OR p.id > @after))
+            )
             GROUP BY p.id ORDER BY p.modified_at,p.id LIMIT @limit
             """);
         command.Parameters.AddWithValue("since", NpgsqlTypes.NpgsqlDbType.TimestampTz,
             (object?)since?.UtcDateTime ?? DBNull.Value);
+        command.Parameters.AddWithValue("after", NpgsqlTypes.NpgsqlDbType.Uuid, (object?)afterId ?? DBNull.Value);
         command.Parameters.AddWithValue("limit", max);
         command.Parameters.AddWithValue("tenant", tenant.Id);
         var items = new List<ExportProperty>();
@@ -71,9 +77,11 @@ static class ExportEndpoints
 
         var stamp = DateTimeOffset.UtcNow;
         if (type == "json") return Results.Ok(new { exportedAt = stamp, count = items.Count,
-            nextSince = items.Count == max ? items[^1].ModifiedAt : (DateTime?)null, properties = items });
+            nextSince = items.Count == max ? items[^1].ModifiedAt : (DateTime?)null,
+            cursor = items.Count == 0 ? null : new { since = items[^1].ModifiedAt, afterId = items[^1].Id },
+            properties = items });
 
-        if (type == "csv")
+        if (type is "csv" or "txt")
         {
             var csv = new StringBuilder("id;code;source;title;kind;district;city;price;bedrooms;size;status;notes;zone;modifiedAt;photoUrls\r\n");
             foreach (var p in items)
@@ -86,7 +94,7 @@ static class ExportEndpoints
                 csv.AppendLine(string.Join(";",fields.Select(value => "\"" + SafeCsv(value).Replace("\"","\"\"") + "\"")));
             }
             return Results.File(Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(csv.ToString())).ToArray(),
-                "text/csv", "imoveis.csv");
+                type == "csv" ? "text/csv" : "text/plain; charset=utf-8", "imoveis." + type);
         }
         var xml = new XDocument(new XElement("imoveis",
             new XAttribute("exportadoEm",stamp.ToString("O")),
