@@ -59,6 +59,16 @@ await call(company('desconhecido-ci.test'),'/health',421);
 await call(first,admin+'/login',204,'POST',{username:'admin',password});
 await call({...second,cookie:first.cookie},admin+'/session',401);
 await call(second,admin+'/login',204,'POST',{username:'admin',password});
+const queue = admin+'/importacoes/pdf/lotes';
+const boundary = 'pdf-tenant-check';
+const queueUpload = Buffer.from('--'+boundary+'\r\nContent-Disposition: form-data; name="file"; filename="isolamento.pdf"'+
+  '\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\n\r\n--'+boundary+'--\r\n');
+const {id:queueId} = await call(first,queue,202,'POST',queueUpload,'multipart/form-data; boundary='+boundary);
+await call(second,queue+'/'+queueId,404);
+await call(second,queue+'/'+queueId+'/arquivo',404);
+assert(!(await call(second,queue,200)).some(job => job.id===queueId));
+assert((await call(first,queue,200)).some(job => job.id===queueId));
+
 
 const input = {code:'REPETIDO',source:'Integração multiempresa',title:'Casa comercial',kind:'Casa',
   district:'Centro',city:'Cotia',price:350000,bedrooms:2,size:90,status:'Publicado',version:0};

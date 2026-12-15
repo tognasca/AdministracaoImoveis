@@ -9,6 +9,7 @@ import {pdfWorkbook, pdfCorrections} from './pdf-excel.js';
 import {zoneSelect} from './property-zones.js';
 
 const endpoint = '/api/admin/importacoes';
+const jobs = endpoint+'/pdf/lotes';
 const columns = [
   ['code','Código',80], ['title','Título',160], ['kind','Tipo',80], ['district','Bairro',100],
   ['city','Cidade',100], ['zone','Zona',40], ['location','Bairro e cidade',200], ['price','Preço',32],
@@ -31,50 +32,96 @@ export function mountPdfImport(isCurrent) {
       '<label>Modo de leitura (opcional)<select name="model"><option value="auto">Automático — recomendado para qualquer fornecedor</option>' +
       '<option value="kallas">Tabelão de empreendimentos Kallas e Kazzas</option><option value="generic">Tabelas por cabeçalho e texto corrido</option></select></label>' +
       '<p class="muted">PDF de até 8 MB e 100 páginas. A leitura por OCR é limitada a 20 páginas digitalizadas por arquivo. O modo automático analisa os blocos e cabeçalhos, sem exigir planilha padrão. Nas tabelas, os cabeçalhos orientam o preenchimento: Valor → Preço, Metragem → Área, Dorms → Dormitórios. Confira os valores na grade antes de importar.</p><button>Extrair texto</button></form>' +
+      '<section class="box"><h3>Lotes de PDF</h3><p>O PDF e a leitura ficam disponíveis para conferência por 24 horas.</p><div id="pdf-jobs"></div></section>' +
       '<section class="box"><h3>Retomar uma revisão pelo Excel</h3><label>Excel corrigido (.xlsx)<input id="pdf-corrected" type="file" accept=".xlsx"></label><p class="muted">Use a planilha exportada nesta tela para continuar a conferência.</p></section>');
     if (message) report(message);
     app.querySelector('#pdf-corrected').onchange = event => loadCorrections(event.target.files[0]);
     const form = app.querySelector('#pdf-upload');
-    form.onsubmit = async event => {
+    const list = app.querySelector('#pdf-jobs');
+    const button = form.querySelector('button');
+    const labels = {queued:'Na fila',running:'Em leitura',ready:'Pronto para revisão',failed:'Falhou'};
+    async function refreshJobs() {
+      if (!list.isConnected || !isCurrent()) return;
+      try {
+        const items = await request(jobs);
+        if (!list.isConnected || !isCurrent()) return;
+        list.innerHTML = items.length ? '<ul>'+items.map(item => '<li>'+escape(item.filename)+' · '+labels[item.state]+
+          ' <button type="button" class="alt" data-job="'+escape(item.id)+'">Abrir lote</button></li>').join('')+'</ul>' :
+          '<p>Nenhum lote recente.</p>';
+      } catch (error) {
+        if (list.isConnected && isCurrent()) list.textContent = error.message;
+      }
+    }
+    async function openJob(id, upload) {
+      while (isCurrent() && form.isConnected) {
+        const job = await request(jobs+'/'+id);
+        if (!isCurrent() || !form.isConnected) return;
+        if (job.state === 'failed') throw Error(job.error || 'A leitura falhou.');
+        if (job.state === 'ready') {
+          if (!upload) {
+            const response = await fetch(jobs+'/'+id+'/arquivo');
+            if (!response.ok) throw Error('Não foi possível recuperar o PDF do lote.');
+            upload = new File([await response.blob()],job.filename,{type:'application/pdf'});
+          }
+          if (isCurrent() && form.isConnected) await applyReading(upload,job.model,job.result);
+          return;
+        }
+        report(labels[job.state]+'. Você pode voltar pelo painel Lotes de PDF.');
+        await new Promise(resolve => setTimeout(resolve,2000));
+      }
+    }
+    async function run(action) {
+      if (busy) return;
+      button.disabled = busy = true;
+      try { await action(); }
+      catch (error) { if (isCurrent()) report(error.message); }
+      finally { button.disabled = busy = false; await refreshJobs(); }
+    }
+    form.onsubmit = event => {
       event.preventDefault();
       const upload = form.elements.file.files[0];
       if (!upload || busy) return;
       if (upload.size > 8_000_000) { report('Selecione um PDF de até 8 MB.'); return; }
-      const button = form.querySelector('button');
-      button.disabled = busy = true;
-      try {
+      run(async () => {
         const body = new FormData();
         body.append('file',upload);
-        const {pages, pendingPages: unreadPages = [], pageMethods: methods = []} = await request(endpoint+'/pdf/extrair','POST',body);
-        if (!isCurrent()) return;
-        const result = classifyPdfPages(pages,form.elements.model.value);
-        model = result.model;
-        if (result.properties.length > 1000) throw Error('O PDF tem mais de 1.000 imóveis candidatos. Divida o arquivo.');
-        file = upload;
-        pendingPages = unreadPages;
-        pageMethods = methods;
-        rows = result.properties.map(row => ({...row, selected:!row.reviewAvailability}));
-        await ensurePdfCodes(rows);
-        if (model === 'units' || model === 'sales') {
-          const counts = new Map();
-          for (const {data,unitIdentity} of rows) {
-            if (unitIdentity) counts.set(data.code,(counts.get(data.code) ?? 0)+1);
-          }
-          for (const row of rows) {
-            if (row.unitIdentity && counts.get(row.data.code) > 1) {
-              row.duplicateUnit = true;
-              row.selected = false;
-            }
-          }
-        }
-        rows.forEach(row => applyPdfTitleSuggestions(row.data));
-        if (!isCurrent()) return;
-        information = result.information;
-        source = '';
-        edit();
-      } catch (error) { if (isCurrent()) report(error.message); }
-      finally { button.disabled = busy = false; }
+        const {id} = await request(jobs+'?modelo='+encodeURIComponent(form.elements.model.value),'POST',body);
+        await refreshJobs();
+        await openJob(id,upload);
+      });
     };
+    list.onclick = event => {
+      if (event.target.dataset.job) run(() => openJob(event.target.dataset.job));
+    };
+    refreshJobs();
+  }
+
+  async function applyReading(upload, selectedModel, {pages, pendingPages: unreadPages, pageMethods: methods}) {
+    const result = classifyPdfPages(pages,selectedModel);
+    model = result.model;
+    if (result.properties.length > 1000) throw Error('O PDF tem mais de 1.000 imóveis candidatos. Divida o arquivo.');
+    file = upload;
+    pendingPages = unreadPages;
+    pageMethods = methods;
+    rows = result.properties.map(row => ({...row, selected:!row.reviewAvailability}));
+    await ensurePdfCodes(rows);
+    if (model === 'units' || model === 'sales') {
+      const counts = new Map();
+      for (const {data,unitIdentity} of rows) {
+        if (unitIdentity) counts.set(data.code,(counts.get(data.code) ?? 0)+1);
+      }
+      for (const row of rows) {
+        if (row.unitIdentity && counts.get(row.data.code) > 1) {
+          row.duplicateUnit = true;
+          row.selected = false;
+        }
+      }
+    }
+    rows.forEach(row => applyPdfTitleSuggestions(row.data));
+    if (!isCurrent()) return;
+    information = result.information;
+    source = '';
+    edit();
   }
 
   async function loadCorrections(upload) {

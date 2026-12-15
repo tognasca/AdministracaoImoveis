@@ -1,5 +1,12 @@
 using System.Diagnostics;
 
+record PdfReading(string[] Pages, int[] PendingPages, string?[] PageMethods);
+
+sealed class PdfReadException(string message, int status = 400) : Exception(message)
+{
+    public int Status { get; } = status;
+}
+
 static class PdfImportEndpoints
 {
     private const int MaxFileBytes = 8_000_000;
@@ -15,35 +22,49 @@ static class PdfImportEndpoints
 
     private static async Task<IResult> Extract(HttpRequest request, CancellationToken cancellationToken)
     {
-        if (!request.HasFormContentType)
-            return Results.BadRequest("Selecione um arquivo PDF.");
-        if (request.ContentLength > MaxFileBytes + 65536)
-            return Results.BadRequest("Selecione um PDF de até 8 MB.");
+        try
+        {
+            var file = await ReadUpload(request, cancellationToken);
+            return Results.Ok(await ReadPdf(file.Bytes, cancellationToken));
+        }
+        catch (PdfReadException error)
+        {
+            return error.Status == 400 ? Results.BadRequest(error.Message) :
+                Results.Problem(error.Message, statusCode: error.Status);
+        }
+    }
+
+    internal static async Task<(string Filename, byte[] Bytes)> ReadUpload(HttpRequest request, CancellationToken ct)
+    {
+        const string sizeError = "Selecione um PDF de até 8 MB.";
+        if (!request.HasFormContentType || request.ContentLength > MaxFileBytes + 65536)
+            throw new PdfReadException(sizeError);
 
         IFormCollection form;
-        try { form = await request.ReadFormAsync(cancellationToken); }
-        catch (InvalidDataException) { return Results.BadRequest("O PDF ultrapassou o limite de upload."); }
+        try { form = await request.ReadFormAsync(ct); }
+        catch (InvalidDataException) { throw new PdfReadException(sizeError); }
         var file = form.Files.Count == 1 ? form.Files.GetFile("file") : null;
-        if (file is null || file.Length is < 5 or > MaxFileBytes
-            || !string.Equals(Path.GetExtension(file.FileName), ".pdf", StringComparison.OrdinalIgnoreCase))
-            return Results.BadRequest("Selecione um PDF de até 8 MB.");
+        var filename = Path.GetFileName(file?.FileName) ?? "";
+        if (file is null || file.Length is < 5 or > MaxFileBytes || filename.Length > 255 ||
+            !string.Equals(Path.GetExtension(filename), ".pdf", StringComparison.OrdinalIgnoreCase))
+            throw new PdfReadException(sizeError);
 
+        var bytes = new byte[(int)file.Length];
         await using var input = file.OpenReadStream();
-        var header = new byte[5];
-        await input.ReadExactlyAsync(header, cancellationToken);
-        if (!header.AsSpan().SequenceEqual("%PDF-"u8))
-            return Results.BadRequest("O arquivo selecionado não é um PDF válido.");
+        await input.ReadExactlyAsync(bytes, ct);
+        if (!bytes.AsSpan(0, 5).SequenceEqual("%PDF-"u8))
+            throw new PdfReadException("O arquivo selecionado não é um PDF válido.");
+        return (filename, bytes);
+    }
 
+    internal static async Task<PdfReading> ReadPdf(byte[] bytes, CancellationToken cancellationToken, bool queued = false)
+    {
         var path = Path.Combine(Path.GetTempPath(), "imoveis-pdf-" + Guid.NewGuid().ToString("N"));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
-            await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
-            {
-                await output.WriteAsync(header, deadline.Token);
-                await input.CopyToAsync(output, deadline.Token);
-            }
+            await File.WriteAllBytesAsync(path, bytes, deadline.Token);
 
             using var process = new Process
             {
@@ -56,7 +77,7 @@ static class PdfImportEndpoints
                 }
             };
             if (!process.Start())
-                return Results.Problem("O extrator de PDF está indisponível.");
+                throw new PdfReadException("O extrator de PDF está indisponível.", 503);
 
             try
             {
@@ -67,33 +88,34 @@ static class PdfImportEndpoints
                 while ((read = await process.StandardOutput.ReadAsync(buffer.AsMemory(), deadline.Token)) > 0)
                 {
                     if (text.Length + read > MaxTextChars)
-                        return Results.BadRequest("O PDF contém muito texto. Divida o arquivo em partes menores.");
+                        throw new PdfReadException("O PDF contém muito texto. Divida o arquivo em partes menores.");
                     text.Append(buffer, 0, read);
                 }
                 await process.WaitForExitAsync(deadline.Token);
                 await errors;
                 if (process.ExitCode != 0)
-                    return Results.BadRequest("Não foi possível ler o PDF. Confira se o arquivo está íntegro e sem senha.");
+                    throw new PdfReadException("Não foi possível ler o PDF. Confira se o arquivo está íntegro e sem senha.");
                 var pages = text.ToString().Split('\f');
                 if (pages[^1].Length == 0) pages = pages[..^1];
                 if (pages.Length > MaxPages)
-                    return Results.BadRequest("Divida o PDF em arquivos de até 100 páginas.");
+                    throw new PdfReadException("Divida o PDF em arquivos de até 100 páginas.");
                 var scannedPages = Enumerable.Range(0, pages.Length)
                     .Where(index => string.IsNullOrWhiteSpace(pages[index])).ToArray();
                 var pageMethods = pages.Select(page => string.IsNullOrWhiteSpace(page) ? null : "digital").ToArray();
                 if (scannedPages.Length == 0 && pages.Length > 0)
-                    return Results.Ok(new { pages, pageMethods });
+                    return new PdfReading(pages, [], pageMethods);
 
                 var hasDigitalText = scannedPages.Length < pages.Length;
                 var pendingPages = scannedPages.Select(index => index + 1).ToArray();
                 if (scannedPages.Length is < 1 or > MaxOcrPages)
                     return hasDigitalText
-                        ? Results.Ok(new { pages, pendingPages, pageMethods })
-                        : Results.BadRequest("Divida PDFs digitalizados em arquivos de até 20 páginas.");
-                if (!await OcrSlots.WaitAsync(0, deadline.Token))
+                        ? new PdfReading(pages, pendingPages, pageMethods)
+                        : throw new PdfReadException("Divida PDFs digitalizados em arquivos de até 20 páginas.");
+                if (queued) await OcrSlots.WaitAsync(deadline.Token);
+                else if (!await OcrSlots.WaitAsync(0, deadline.Token))
                     return hasDigitalText
-                        ? Results.Ok(new { pages, pendingPages, pageMethods })
-                        : Results.StatusCode(StatusCodes.Status429TooManyRequests);
+                        ? new PdfReading(pages, pendingPages, pageMethods)
+                        : throw new PdfReadException("O OCR está ocupado. Tente novamente.", 429);
                 try
                 {
                     deadline.CancelAfter(TimeSpan.FromSeconds(60));
@@ -107,8 +129,8 @@ static class PdfImportEndpoints
                 pendingPages = scannedPages.Where(index => string.IsNullOrWhiteSpace(pages[index]))
                     .Select(index => index + 1).ToArray();
                 return pendingPages.Length < pages.Length
-                    ? Results.Ok(new { pages, pendingPages, pageMethods })
-                    : Results.BadRequest("O OCR não encontrou texto legível no PDF.");
+                    ? new PdfReading(pages, pendingPages, pageMethods)
+                    : throw new PdfReadException("O OCR não encontrou texto legível no PDF.");
             }
             finally
             {
@@ -121,15 +143,15 @@ static class PdfImportEndpoints
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return Results.BadRequest("A extração demorou demais. Divida o PDF em partes menores.");
+            throw new PdfReadException("A extração demorou demais. Divida o PDF em partes menores.");
         }
         catch (InvalidDataException)
         {
-            return Results.BadRequest("Não foi possível reconhecer o PDF digitalizado. Confira o arquivo ou divida-o em partes menores.");
+            throw new PdfReadException("Não foi possível reconhecer o PDF digitalizado. Confira o arquivo ou divida-o em partes menores.");
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            return Results.Problem("O serviço de extração de PDF está indisponível.", statusCode: 503);
+            throw new PdfReadException("O serviço de extração de PDF está indisponível.", 503);
         }
         finally { File.Delete(path); }
     }

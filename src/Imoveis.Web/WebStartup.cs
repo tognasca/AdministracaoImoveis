@@ -25,6 +25,7 @@ static class WebStartup
         builder.Services.AddSingleton<StorefrontImages>();
         builder.Services.AddSingleton<StorefrontBrand>();
         builder.Services.AddSingleton<StorefrontMenu>();
+        builder.Services.AddHostedService<PdfJobs>();
         builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = MediaStore.MaxBytes + 65536);
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options =>
         {

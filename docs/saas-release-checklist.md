@@ -83,7 +83,7 @@ CRM e configurações continuam no painel autenticado da plataforma.
 
 | Entrega | Evidência | Pendência |
 | --- | --- | --- |
-| OCR e recuperação por página | PDFs mistos preservam texto digital e a numeração. Até duas páginas digitalizadas são processadas em paralelo. A API informa as páginas pendentes e a origem da leitura. | OCR gerenciado e retomada durável de lotes após reinício. |
+| OCR e recuperação por página | PDFs mistos preservam texto digital e a numeração. Até duas páginas digitalizadas são processadas em paralelo. A API informa as páginas pendentes e a origem da leitura. O PostgreSQL conserva o lote, o arquivo original e o resultado. Uma leitura interrompida volta à fila após expirar a reserva. | Homologação de OCR com os PDFs do cliente. |
 | Fotografias e conferência visual | Playwright anexa uma imagem extraída de PDF à galeria após exibir a página de origem. A grade de importação mantém o documento original e o trecho de cada candidato. | Sugestão automática de vínculo quando uma página contém vários imóveis. |
 | Retorno de publicação | PostgreSQL e HTTP verificam recebimento, idempotência, ordenação, revogação e isolamento por domínio com um adaptador simulado. Configurações apresenta o último resultado por anúncio. | Ativação no Canal Pro depende do contrato de retorno e do acesso de homologação. Imovelweb e outros portais exigem a especificação e o acesso de testes de cada provedor. |
 | Integrações em Configurações | Playwright verifica navegação para Canais de publicação, emissão e revogação de chave. VRSync, catálogo externo e WhatsApp da vitrine ficam em Configurações. | Cadastro e execução de novos conectores por configuração. |
@@ -91,7 +91,7 @@ CRM e configurações continuam no painel autenticado da plataforma.
 | CRM, WhatsApp e API externa | Playwright valida fila, histórico, link de WhatsApp e vitrine estática em outra origem. PostgreSQL valida captação, visita e chave do catálogo por imobiliária. | Mensagens pela API da Meta dependem de conta empresarial e acesso de homologação. |
 | Luxury e responsividade | Playwright verifica CRM em 1366, 768 e 390 px, prévia da vitrine e tema escuro. | Aceite visual com o cliente em dispositivos reais. |
 | Segurança e isolamento | PostgreSQL 17 com migração de registros legados e dois domínios. Isolamento de sessão, imóveis, mídia, CRM, importação, exportação e chaves. | Validação com proxy HTTPS e domínios reais. |
-| Demonstração, backup e rollback | Demonstração com venda, locação e CRM. Restauração de banco e mídia em destino novo, com hashes, login, foto pública e lead verificados. | Execução do job Compose completo e restauração com dados representativos do cliente. |
+| Demonstração, backup e rollback | Demonstração com venda, locação e CRM. Restauração de banco e mídia em destino novo, com hashes, login, foto pública e lead verificados. | Restauração com dados representativos do cliente. A compilação e o rollback em um segundo projeto Compose passaram no GitHub Actions. |
 
 A meta de 10/12/2026 é concluir o aceite operacional da instalação do
 cliente. Em 11/12/2026 ficam a apresentação e a janela de contingência.

@@ -67,14 +67,15 @@ const {chromium} = require('playwright');
     await page.goto(new URL('/#editar/'+photoHomeId,base).href);
     await page.getByRole('button',{name:'Fotos',exact:true}).click();
     await page.getByText('Adicionar fotos de um PDF',{exact:true}).click();
-    const drawing = 'q 100 0 0 100 0 0 cm /Im0 Do Q';
+    const drawing = 'q 100 0 0 100 0 0 cm /Im0 Do Q BT /F1 12 Tf 10 160 Td (Tabela de imoveis) Tj ET';
     const image = 'FF000000FF000000FFFFFFFF>';
     const objects = [
       '<< /Type /Catalog /Pages 2 0 R >>',
       '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im0 5 0 R >> /Font << /F1 6 0 R >> >> /Contents 4 0 R >>',
       `<< /Length ${drawing.length} >>\nstream\n${drawing}\nendstream`,
-      `<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length ${image.length} >>\nstream\n${image}\nendstream`
+      `<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length ${image.length} >>\nstream\n${image}\nendstream`,
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
     ];
     let pdf = '%PDF-1.4\n';
     const offsets = objects.map((object,index) => {
@@ -92,6 +93,20 @@ const {chromium} = require('playwright');
     await page.locator('#gallery [data-photo] img').evaluate(img => img.decode());
     assert.equal(await page.locator('#gallery [data-photo]').count(),1);
     console.log('Chromium: imagem extraída de PDF, conferida pela página e anexada ao imóvel.');
+    await page.goto(new URL('/#pdf',base).href);
+    const jobName = 'lote-'+stamp+'.pdf';
+    await page.getByLabel('Arquivo PDF').setInputFiles({name:jobName,mimeType:'application/pdf',buffer:Buffer.from(pdf)});
+    const [created] = await Promise.all([
+      page.waitForResponse(response => response.url().includes('/pdf/lotes?modelo=') && response.request().method()==='POST'),
+      page.getByRole('button',{name:'Extrair texto'}).click()
+    ]);
+    assert.equal(created.status(),202);
+    await page.goto(new URL('/admin',base).href);
+    await page.goto(new URL('/#pdf',base).href);
+    await page.getByRole('listitem').filter({hasText:jobName}).getByRole('button',{name:'Abrir lote'}).click();
+    await page.getByRole('heading',{name:jobName,exact:true}).waitFor();
+    console.log('Chromium: lote persistido e retomado com o PDF original.');
+
     await page.goto(new URL('/admin/importacoes',base).href);
     await page.getByRole('link',{name:'Configurar canais de publicação'}).click();
     await page.getByRole('heading',{name:'Publicar imóveis na OLX (VRSync)'}).waitFor();

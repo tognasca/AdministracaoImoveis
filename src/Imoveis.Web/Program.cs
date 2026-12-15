@@ -26,6 +26,7 @@ MenuEndpoints.Map(admin);
 ImportEndpoints.Map(admin, PropertyValidation.Validate);
 ExportEndpoints.Map(admin);
 PdfImportEndpoints.Map(admin);
+PdfJobs.Map(admin);
 PdfImageImportEndpoints.Map(admin);
 app.MapFallbackToFile("/", "index.html", WebStartup.StaticAssets());
 app.MapFallbackToFile("/admin", "index.html", WebStartup.StaticAssets());
