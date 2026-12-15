@@ -1,5 +1,18 @@
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
+function pdfFromObjects(objects) {
+  let pdf = '%PDF-1.4\n';
+  const offsets = objects.map((object,index) => {
+    const offset = pdf.length;
+    pdf += `${index+1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length+1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) pdf += `${String(offset).padStart(10,'0')} 00000 n \n`;
+  pdf += `trailer\n<< /Root 1 0 R /Size ${objects.length+1} >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf);
+}
 (async () => {
   const base = process.env.IMOVEIS_URL ?? 'http://127.0.0.1:5099';
   const password = process.env.IMOVEIS_ADMIN_PASSWORD;
@@ -77,16 +90,7 @@ const {chromium} = require('playwright');
       `<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length ${image.length} >>\nstream\n${image}\nendstream`,
       '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
     ];
-    let pdf = '%PDF-1.4\n';
-    const offsets = objects.map((object,index) => {
-      const offset = pdf.length;
-      pdf += `${index+1} 0 obj\n${object}\nendobj\n`;
-      return offset;
-    });
-    const xref = pdf.length;
-    pdf += `xref\n0 ${objects.length+1}\n0000000000 65535 f \n`;
-    for (const offset of offsets) pdf += `${String(offset).padStart(10,'0')} 00000 n \n`;
-    pdf += `trailer\n<< /Root 1 0 R /Size ${objects.length+1} >>\nstartxref\n${xref}\n%%EOF\n`;
+    const pdf = pdfFromObjects(objects);
     await page.getByLabel('PDF de origem').setInputFiles({name:'fotos.pdf',mimeType:'application/pdf',buffer:Buffer.from(pdf)});
     await page.getByRole('img',{name:'Imagem extraída da página 1'}).evaluate(img => img.decode());
     await page.getByRole('button',{name:'Adicionar à galeria'}).click();
@@ -106,6 +110,54 @@ const {chromium} = require('playwright');
     await page.getByRole('listitem').filter({hasText:jobName}).getByRole('button',{name:'Abrir lote'}).click();
     await page.getByRole('heading',{name:jobName,exact:true}).waitFor();
     console.log('Chromium: lote persistido e retomado com o PDF original.');
+    const associationSource = 'Fotos sugeridas '+stamp;
+    const photoCodes = ['PIC-'+stamp+'-1','PIC-'+stamp+'-2'];
+    const content = [
+      'BT /F1 12 Tf 20 380 Td (Codigo | Titulo | Preco) Tj ET',
+      'BT /F1 12 Tf 20 350 Td ('+photoCodes[0]+' | Casa Norte | 450000) Tj ET',
+      'q 100 0 0 60 20 273 cm /Im0 Do Q',
+      'BT /F1 12 Tf 20 150 Td ('+photoCodes[1]+' | Casa Sul | 520000) Tj ET',
+      'q 100 0 0 60 20 73 cm /Im1 Do Q'
+    ].join('\n');
+    const association = pdfFromObjects([
+      ...objects.slice(0,2),
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 400] /Resources << /XObject << /Im0 5 0 R /Im1 7 0 R >> /Font << /F1 6 0 R >> >> /Contents 4 0 R >>',
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+      ...objects.slice(4),
+      objects[4].replace(image,'000000FF00FF00FFFF000000>')
+    ]);
+    page.once('dialog',dialog => dialog.accept());
+    await page.getByRole('button',{name:'Trocar PDF'}).click();
+    await page.getByLabel('Arquivo PDF').setInputFiles({name:'duas-fotos.pdf',mimeType:'application/pdf',buffer:association});
+    await page.getByRole('button',{name:'Extrair texto'}).click();
+    await page.getByLabel('Origem dos códigos').fill(associationSource);
+    await page.getByRole('button',{name:'Conferir antes de importar'}).click();
+    await page.getByRole('button',{name:'Analisar fotos e sugerir imóveis'}).click();
+    const suggestions = page.locator('#pdf-photo-cards article');
+    await suggestions.filter({hasText:'Sugestão: Casa Norte'}).getByRole('button',{name:'Usar sugestão'}).click();
+    const south = suggestions.filter({hasText:'Sugestão: Casa Sul'});
+    await south.getByRole('button',{name:'Usar sugestão'}).waitFor();
+    assert.equal(await south.getByRole('combobox').inputValue(),'');
+    await page.getByRole('button',{name:'Confirmar 2 imóvel(is)',exact:true}).click();
+    await page.getByText(/1 foto\(s\) vinculada/).waitFor();
+    const [north,southHome] = await Promise.all(photoCodes.map(code =>
+      page.request.get(base+'/api/admin/imoveis?q='+encodeURIComponent(code)).then(response => response.json())
+        .then(homes => homes.find(home => home.data.code===code))));
+    assert.equal(north.photos.length,1);
+    assert.equal(southHome.photos.length,0);
+    const attachOnly = await page.request.post(base+'/api/admin/importacoes/confirmacao',{
+      headers:{'X-Imoveis-Action':'1'},
+      data:{source:associationSource,filename:'duas-fotos.pdf',originalFile:association.toString('base64'),
+        rows:[{id:southHome.id,data:southHome.data,photosOnly:true,
+          photos:['iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+jfcAAAAASUVORK5CYII=']}]}
+    });
+    assert.equal(attachOnly.status(),200);
+    const updatedSouth = await page.request.get(base+'/api/admin/imoveis/'+southHome.id).then(response => response.json());
+    assert.equal(updatedSouth.photos.length,1);
+    assert.equal(updatedSouth.data.version,southHome.data.version);
+
+    console.log('Chromium: duas sugestões posicionais na mesma página e apenas a escolha confirmada persistida.');
+
 
     await page.goto(new URL('/admin/importacoes',base).href);
     await page.getByRole('link',{name:'Configurar canais de publicação'}).click();

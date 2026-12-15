@@ -23,6 +23,25 @@ sealed class MediaStore(NpgsqlDataSource db, IConfiguration configuration)
         await using var connection = await db.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(ct);
         if (!await LockProperty(connection, tx, property, ct, tenantId)) return 404;
+        var staged = new List<string>();
+        var committing = false;
+        try
+        {
+            var status = await StagePhoto(property, stream, contentType, connection, tx, staged, ct, tenantId);
+            if (status != 201) return status;
+            committing = true;
+            await tx.CommitAsync(CancellationToken.None);
+            return 201;
+        }
+        finally
+        {
+            if (!committing) DeleteStaged(staged);
+        }
+    }
+
+    internal async Task<int> StagePhoto(Guid property, Stream stream, string contentType,
+        NpgsqlConnection connection, NpgsqlTransaction tx, List<string> staged, CancellationToken ct, Guid tenantId)
+    {
         await using var find = new NpgsqlCommand("""
             SELECT n FROM generate_series(0,4) AS n
             WHERE NOT EXISTS (SELECT 1 FROM photos WHERE property_id=@property AND slot=n)
@@ -34,28 +53,26 @@ sealed class MediaStore(NpgsqlDataSource db, IConfiguration configuration)
         var id = Guid.NewGuid();
         var path = FilePath(property, id, tenantId);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var written = false;
-        try
+        await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
         {
-            await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
-                await stream.CopyToAsync(output, ct);
-            written = true;
-            await using var insert = new NpgsqlCommand("""
-                INSERT INTO photos(property_id,id,slot,content_type) VALUES(@property,@id,@slot,@type)
-                """, connection, tx);
-            insert.Parameters.AddWithValue("property", property);
-            insert.Parameters.AddWithValue("id", id);
-            insert.Parameters.AddWithValue("slot", slot);
-            insert.Parameters.AddWithValue("type", contentType);
-            await insert.ExecuteNonQueryAsync(ct);
-            await tx.CommitAsync(CancellationToken.None);
-            return 201;
+            staged.Add(path);
+            await stream.CopyToAsync(output, ct);
         }
-        finally
-        {
-            // A complete file can remain after an uncertain database commit. It has no public route without a row.
-            if (!written) File.Delete(path);
-        }
+        await using var insert = new NpgsqlCommand("""
+            INSERT INTO photos(property_id,id,slot,content_type) VALUES(@property,@id,@slot,@type)
+            """, connection, tx);
+        insert.Parameters.AddWithValue("property", property);
+        insert.Parameters.AddWithValue("id", id);
+        insert.Parameters.AddWithValue("slot", slot);
+        insert.Parameters.AddWithValue("type", contentType);
+        await insert.ExecuteNonQueryAsync(ct);
+        return 201;
+    }
+
+    internal static void DeleteStaged(List<string> paths)
+    {
+        foreach (var path in paths)
+            File.Delete(path);
     }
 
     public async Task<IResult> Read(Guid property, Guid id, bool admin, CancellationToken ct, Guid tenantId)

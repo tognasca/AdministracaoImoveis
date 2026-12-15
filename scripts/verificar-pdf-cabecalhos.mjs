@@ -150,3 +150,17 @@ assert.equal(pricePreview('P-2','335.000,00').status,'Revisar');
 assert.equal(pricePreview('P-1','').status,'Revisar');
 assert.equal(pricePreview('P-1','100.001').status,'Revisar');
 console.log('OK: atualização de preço preserva o cadastro, identifica valores iguais e rejeita códigos desconhecidos.');
+
+const {suggestPdfPhotos} = await import('../src/Imoveis.Web/wwwroot/pdf-photo-suggestions.js');
+const northPhoto = {page:1,data:{code:'CASA-01',title:'Casa Norte'}};
+const southPhoto = {page:1,data:{code:'CASA-02',title:'Casa Sul'}};
+const position = top => ({left:0.1,top,width:0.3,height:0.04});
+const anchors = [{page:1,text:[
+  {text:'Código CASA-01',bounds:position(0.1)},
+  {text:'Código CASA-02',bounds:position(0.6)}
+]}];
+const images = [{page:1,bounds:position(0.19)},{page:1,bounds:position(0.55)},{page:1,bounds:position(0.35)}];
+assert.deepEqual(suggestPdfPhotos(images,anchors,[northPhoto,southPhoto]).map(x=>x.row),[northPhoto,southPhoto,undefined]);
+assert.equal(suggestPdfPhotos(images,null,[northPhoto,southPhoto])[0].row,undefined);
+assert.equal(suggestPdfPhotos(images,null,[northPhoto])[0].row,northPhoto);
+console.log('OK: associação por posição, evidência ausente e decisão ambígua.');

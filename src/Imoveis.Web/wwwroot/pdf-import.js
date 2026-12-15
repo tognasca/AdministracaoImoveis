@@ -7,6 +7,7 @@ import {classifyPdfPages, pdfRowCells, readPdfBlock, ensurePdfCodes, applyPdfTit
 import {excel} from './import-files.js';
 import {pdfWorkbook, pdfCorrections} from './pdf-excel.js';
 import {zoneSelect} from './property-zones.js';
+import {suggestPdfPhotos} from './pdf-photo-suggestions.js';
 
 const endpoint = '/api/admin/importacoes';
 const jobs = endpoint+'/pdf/lotes';
@@ -146,6 +147,17 @@ export function mountPdfImport(isCurrent) {
     finally { busy = false; controls.forEach(control => { control.disabled = false; }); }
   }
 
+  function documentUrl(panel) {
+    const url = URL.createObjectURL(new Blob([file],{type:'application/pdf'}));
+    const cleanup = new MutationObserver(() => {
+      if (panel.isConnected) return;
+      cleanup.disconnect();
+      URL.revokeObjectURL(url);
+    });
+    cleanup.observe(app,{childList:true});
+    return url;
+  }
+
   function edit() {
     const previousGrid = app.querySelector('.pdf-grid');
     const scrollPosition = {top:previousGrid?.scrollTop ?? 0,left:previousGrid?.scrollLeft ?? 0};
@@ -192,7 +204,7 @@ export function mountPdfImport(isCurrent) {
     const form = app.querySelector('#pdf-review');
     const documentPanel = form.querySelector('.pdf-document');
     if (/\.pdf$/i.test(file.name)) {
-      const url = URL.createObjectURL(new Blob([file],{type:'application/pdf'}));
+      const url = documentUrl(documentPanel);
       documentPanel.hidden = false;
       const switcher = form.querySelector('.pdf-view-switch');
       switcher.hidden = false;
@@ -204,12 +216,7 @@ export function mountPdfImport(isCurrent) {
       };
       documentPanel.innerHTML = '<a class="btn alt" target="_blank" rel="noopener noreferrer" href="'+url+'">Abrir PDF original</a>'+
         '<iframe title="PDF original" loading="lazy" src="'+url+'"></iframe>';
-      const cleanup = new MutationObserver(() => {
-        if (documentPanel.isConnected) return;
-        cleanup.disconnect();
-        URL.revokeObjectURL(url);
-      });
-      cleanup.observe(app,{childList:true});
+
     }
     app.querySelector('#pdf-corrected').onchange = event => loadCorrections(event.target.files[0]);
     app.querySelector('#pdf-export').onclick = async () => {
@@ -341,29 +348,113 @@ export function mountPdfImport(isCurrent) {
   function review(preview, selected) {
     const valid = preview.filter(row => row.status === 'Criar' || row.status === 'Atualizar');
     const hasErrors = preview.some(row => row.status === 'Revisar');
+    const eligible = preview.map((entry,index) => ({entry,row:selected[index]}))
+      .filter(({entry}) => entry.status !== 'Revisar');
+    const labels = new Map(eligible.map(({entry,row},index) => [row,{index,entry}]));
+    const photosByEntry = new Map();
+    const canAnalyze = !pricesOnly && !hasErrors && eligible.length && /\.pdf$/i.test(file.name);
     shell('<p>'+escape(file.name)+' · '+escape(source)+'</p>' +
       importReviewTable(preview,escape,'Página',(_,index)=>selected[index].page ?? 'Manual')+
       (hasErrors ? '<p>Volte à grade para corrigir ou desmarcar as linhas em revisão.</p>' : '') +
+      (canAnalyze ? '<section class="box" id="pdf-photo-review"><h3>Fotos do PDF</h3>'+
+        '<button type="button" class="alt" id="pdf-analyze-photos">Analisar fotos e sugerir imóveis</button>'+
+        '<p role="status" id="pdf-photo-status"></p><div class="thumb-grid" id="pdf-photo-cards"></div></section>' : '')+
       '<div class="row"><button type="button" class="alt" id="pdf-edit">Voltar à grade</button>' +
-      '<button type="button" id="pdf-confirm"'+(!valid.length || hasErrors ? ' disabled' : '')+'> '+(pricesOnly ? 'Atualizar preços de ' : 'Importar ')+valid.length+' imóvel(is)</button></div>');
+      '<button type="button" id="pdf-confirm"></button></div>');
     bindReviewFilters(app,preview);
     const back = app.querySelector('#pdf-edit');
+    const confirm = app.querySelector('#pdf-confirm');
+    const analyze = app.querySelector('#pdf-analyze-photos');
+    const cards = app.querySelector('#pdf-photo-cards');
+    const status = app.querySelector('#pdf-photo-status');
+    let loading = false, invalidPhotos = false;
+    const updates = () => [...new Set([...valid,...photosByEntry.keys()])];
+    function updateButton() {
+      confirm.disabled = hasErrors || !updates().length || loading || invalidPhotos;
+      confirm.textContent = (pricesOnly ? 'Atualizar preços de ' : 'Confirmar ')+updates().length+' imóvel(is)';
+    }
+    updateButton();
     back.onclick = edit;
-    app.querySelector('#pdf-confirm').onclick = async event => {
-      const button = event.currentTarget;
-      button.disabled = back.disabled = true;
+    if (analyze) analyze.onclick = async () => {
+      loading = analyze.disabled = true;
+      updateButton();
+      status.textContent = 'Lendo as imagens e suas posições no PDF…';
+      try {
+        const body = new FormData();
+        body.append('file',file);
+        const {images,layouts} = await request(endpoint+'/pdf/imagens?layout=true','POST',body);
+        if (!isCurrent() || !cards.isConnected) return;
+        const suggestions = suggestPdfPhotos(images,layouts,rows);
+        const original = images.length ? documentUrl(cards) : '';
+        status.textContent = images.length ? 'Confira a página e confirme o imóvel de destino de cada foto.' :
+          'Nenhuma imagem incorporada foi encontrada.';
+        const options = eligible.map(({entry},index) => '<option value="'+index+'">'+
+          escape(entry.data.code+' · '+entry.data.title)+'</option>').join('');
+        cards.innerHTML = suggestions.map(({image,row,evidence},index) => {
+          const target = labels.get(row);
+          const type = image.contentType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+          return '<article class="thumb-card"><img alt="Foto '+(index+1)+' da página '+escape(image.page)+
+            '" loading="lazy" src="data:'+type+';base64,'+escape(image.base64)+'"><p>Página '+escape(image.page)+' · <a target="_blank" rel="noopener noreferrer" href="'+original+'#page='+Number(image.page)+'">Abrir no PDF</a></p>'+
+            (target ? '<p>Sugestão: '+escape(target.entry.data.title)+' · '+escape(evidence)+'</p>'+
+              '<button type="button" class="alt" data-suggested="'+target.index+'">Usar sugestão</button>' :
+              '<p>Escolha o imóvel após conferir o PDF.</p>')+
+            '<label>Destino da foto '+(index+1)+'<select data-image="'+index+'"><option value="">Ignorar foto</option>'+
+            options+'</select></label></article>';
+        }).join('');
+        function collect() {
+          photosByEntry.clear();
+          for (const select of cards.querySelectorAll('select')) {
+            if (!select.value) continue;
+            const entry = eligible[Number(select.value)].entry;
+            const photos = photosByEntry.get(entry) ?? [];
+            photos.push(images[Number(select.dataset.image)].base64);
+            photosByEntry.set(entry,photos);
+          }
+          const selected = [...photosByEntry.values()];
+          const bytes = selected.flat().reduce((size,base64) =>
+            size+base64.length*3/4-(base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0),0);
+          invalidPhotos = selected.some(photos => photos.length > 5) || bytes > 8_000_000;
+          status.textContent = invalidPhotos ? 'Selecione até cinco fotos por imóvel e 8 MB de fotos no lote.' :
+            'Confira a página e confirme o imóvel de destino de cada foto.';
+          updateButton();
+        }
+        cards.onchange = collect;
+        cards.onclick = event => {
+          if (event.target.dataset.suggested === undefined) return;
+          event.target.closest('article').querySelector('select').value = event.target.dataset.suggested;
+          collect();
+        };
+        analyze.hidden = true;
+      } catch (error) {
+        status.textContent = error.message;
+        analyze.disabled = false;
+      } finally {
+        loading = false;
+        updateButton();
+      }
+    };
+    confirm.onclick = async () => {
+      confirm.disabled = back.disabled = true;
+      const controls = [...(cards?.querySelectorAll('button,select') ?? []), ...(analyze ? [analyze] : [])];
+      controls.forEach(control => { control.disabled = true; });
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         let binary = '';
         for (let offset = 0; offset < bytes.length; offset += 16384)
           binary += String.fromCharCode(...bytes.subarray(offset, offset+16384));
         const result = await request(endpoint+'/confirmacao','POST',{
-          source,filename:file.name,originalFile:btoa(binary),pricesOnly,rows:valid.map(({id,data})=>({id,data}))
+          source,filename:file.name,originalFile:btoa(binary),pricesOnly,rows:updates().map(entry => ({
+            id:entry.id,data:entry.data,photos:photosByEntry.get(entry),photosOnly:entry.status === 'Sem alteração'
+          }))
         });
-        if (isCurrent()) choose(pricesOnly ? result.count+' preço(s) atualizado(s).' : result.count+' imóvel(is) gravado(s). Novos imóveis ficam em rascunho.');
+        if (isCurrent()) choose(pricesOnly ? result.count+' preço(s) atualizado(s).' :
+          result.count+' imóvel(is) processado(s). '+(result.photos ? result.photos+' foto(s) vinculada(s). ' : '')+
+          'Novos imóveis ficam em rascunho.');
       } catch (error) {
         if (isCurrent()) report(error.message);
-        button.disabled = back.disabled = false;
+        back.disabled = false;
+        controls.forEach(control => { control.disabled = false; });
+        updateButton();
       }
     };
   }

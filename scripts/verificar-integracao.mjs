@@ -127,6 +127,15 @@ try {
   await call(admin+'/'+id+'/fotos','POST',upload(),409);
   let home = await call(admin+'/'+id);
   assert.equal(home.photos.length,5);
+  const importPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+jfcAAAAASUVORK5CYII=';
+  const fullGallery = {id, data:home.data, photosOnly:true, photos:[importPhoto]};
+  const extraCode = code+'-rollback';
+  const originalPhotoPdf = Buffer.from(mixedPdf).toString('base64');
+  await call('/api/admin/importacoes/confirmacao','POST',{source:data.source,filename:'fotos.pdf',originalFile:originalPhotoPdf,
+    rows:[{data:{...data,code:extraCode},photos:[importPhoto]},fullGallery]},409);
+  assert(!(await call(admin+'?q='+encodeURIComponent(extraCode))).some(home=>home.data.code===extraCode));
+  assert.equal((await call(admin+'/'+id)).photos.length,5);
+
   const delta = (await call(exports + 'json'+cursor)).properties.find(item => item.id === id);
   assert.equal(delta?.photos.length,5);
   assert.equal(home.data.notes,data.notes);

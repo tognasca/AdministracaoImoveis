@@ -3,7 +3,7 @@ using Npgsql;
 
 record ImportModel(string Source, string[] Mapping);
 record ImportLookup(string Source, string[] Codes);
-record ImportRow(Guid? Id, PropertyInput Data);
+record ImportRow(Guid? Id, PropertyInput Data, byte[][]? Photos = null, bool PhotosOnly = false);
 record ImportBatch(string Source, string Filename, ImportRow[] Rows, byte[]? OriginalFile = null, bool PricesOnly = false);
 record ImportHistory(long Id, string Source, string Filename, int Count, DateTime CreatedAt, bool HasOriginal);
 record SavedImportModel(string Signature, string Source, int MappedFields, DateTime UpdatedAt);
@@ -109,7 +109,7 @@ static class ImportEndpoints
                     Zone: reader.IsDBNull(13) ? null : reader.GetString(13))));
             return Results.Ok(result);
         });
-        group.MapPost("/confirmacao", async (ImportBatch input, NpgsqlDataSource db, TenantContext tenant, CancellationToken ct) =>
+        group.MapPost("/confirmacao", async (ImportBatch input, NpgsqlDataSource db, TenantContext tenant, MediaStore media, CancellationToken ct) =>
         {
             if (!ValidSource(input.Source) || string.IsNullOrWhiteSpace(input.Filename) || input.Filename.Length > 255 || input.Rows is not { Length: > 0 and <= 5000 }
                 || input.Rows.Any(row => row?.Data is null))
@@ -117,6 +117,17 @@ static class ImportEndpoints
             if (input.OriginalFile is { } file && (file.Length is <= 0 or > 8_000_000
                 || Path.GetExtension(input.Filename).ToLowerInvariant() is not (".csv" or ".txt" or ".xlsx" or ".pdf" or ".json" or ".xml" or ".vrsync")))
                 return Results.BadRequest("O arquivo original deve ser PDF, Excel, CSV, TXT, JSON, XML ou VRSync de até 8 MB.");
+            var photos = input.Rows.SelectMany(row => row.Photos ?? []).ToArray();
+            if (input.Rows.Any(row => row.Photos is { Length: > 5 } ||
+                    (row.PhotosOnly && (row.Id is null || row.Photos is not { Length: > 0 }))) ||
+                (photos.Length > 0 && (input.PricesOnly || input.OriginalFile is null ||
+                    !Path.GetExtension(input.Filename).Equals(".pdf", StringComparison.OrdinalIgnoreCase))) ||
+                photos.Length > 40 || photos.Any(photo => photo is null || photo.Length is < 12 or > 2_000_000 ||
+                    MediaStore.Detect(photo.AsSpan(0, 12)) is not ("image/jpeg" or "image/png")) ||
+                photos.Sum(photo => (long)photo.Length) > 8_000_000)
+                return Results.BadRequest("Confira as fotos confirmadas. Cada imóvel aceita até cinco fotos, com 8 MB no total por lote.");
+            var staged = new List<string>();
+            var committing = false;
             var source = input.Source.Trim();
             var codes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
@@ -182,17 +193,34 @@ static class ImportEndpoints
                     }
                     else data = data with { Status = "Rascunho", Album = null, Version = 0, CategoryId = null, Rental = null };
 
-                    if (validate(data) is { } error) return Results.BadRequest(error);
+                    if (!row.PhotosOnly && validate(data) is { } error) return Results.BadRequest(error);
                     if (!codes.Add(data.Code.Trim())) return Results.BadRequest("O lote tem códigos repetidos.");
-                    if (!await PropertyStore.Save(row.Id ?? Guid.NewGuid(), data, row.Id is null, connection, transaction, ct, tenant.Id))
-                        return Results.Conflict("Um imóvel mudou. Gere a prévia novamente antes de importar.");
+                    var target = row.Id ?? Guid.NewGuid();
+                    if (!row.PhotosOnly)
+                    {
+                        if (!await PropertyStore.Save(target, data, row.Id is null, connection, transaction, ct, tenant.Id))
+                            return Results.Conflict("Um imóvel mudou. Gere a prévia novamente antes de importar.");
+                    }
+                    foreach (var photo in row.Photos ?? [])
+                    {
+                        using var stream = new MemoryStream(photo, writable: false);
+                        var status = await media.StagePhoto(target, stream, MediaStore.Detect(photo.AsSpan(0, 12))!,
+                            connection, transaction, staged, ct, tenant.Id);
+                        if (status != 201)
+                            return Results.Conflict($"A galeria de {data.Code} já atingiu o limite de cinco fotos.");
+                    }
                 }
-                await transaction.CommitAsync(ct);
-                return Results.Ok(new { count = input.Rows.Length });
+                committing = true;
+                await transaction.CommitAsync(CancellationToken.None);
+                return Results.Ok(new { count = input.Rows.Length, photos = photos.Length });
             }
             catch (PostgresException error) when (error.SqlState is PostgresErrorCodes.UniqueViolation or PostgresErrorCodes.DeadlockDetected)
             {
                 return Results.Conflict("Outro cadastro interferiu na importação. Gere a prévia novamente.");
+            }
+            finally
+            {
+                if (!committing) MediaStore.DeleteStaged(staged);
             }
         }).TrackImportFailure("Confirmação do lote");
     }

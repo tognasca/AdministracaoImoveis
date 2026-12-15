@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Xml;
+using System.Xml.Linq;
 
 static class PdfImageImportEndpoints
 {
@@ -63,6 +65,19 @@ static class PdfImageImportEndpoints
             if (pages.Count == 0)
                 return Results.Ok(new { count = 0, images = Array.Empty<object>() });
 
+            if (request.Query["layout"] == "true")
+            {
+                try
+                {
+                    var result = await ReadLayout(pdf, directory, deadline.Token);
+                    if (result is not null) return Results.Ok(result);
+                }
+                catch (Exception error) when (error is InvalidDataException or XmlException or System.ComponentModel.Win32Exception)
+                {
+                    // Image extraction remains available when position data cannot be recovered.
+                }
+            }
+
             await PdfImportEndpoints.RunPdfTool("pdfimages",
                 ["-png", "-f", "1", "-l", "100", pdf, Path.Combine(directory, "photo")], 0, deadline.Token);
             var files = Directory.EnumerateFiles(directory, "photo-*.png").OrderBy(x => x, StringComparer.Ordinal).ToArray();
@@ -105,4 +120,65 @@ static class PdfImageImportEndpoints
             catch (UnauthorizedAccessException) { }
         }
     }
+    private sealed record Bounds(double Left, double Top, double Width, double Height);
+    private sealed record EmbeddedImage(string Filename, int Page, string ContentType, string Base64, Bounds Bounds);
+    private sealed record TextPosition(string Text, Bounds Bounds);
+    private sealed record PageLayout(int Page, TextPosition[] Text);
+
+    private static async Task<object?> ReadLayout(string pdf, string directory, CancellationToken ct)
+    {
+        var layoutPath = Path.Combine(directory, "layout");
+        await PdfImportEndpoints.RunPdfTool("pdftohtml",
+            ["-xml", "-nomerge", "-fmt", "png", "-q", "-f", "1", "-l", "100", pdf, layoutPath], 32_000, ct);
+        var xmlFile = layoutPath + ".xml";
+        if (!File.Exists(xmlFile) || new FileInfo(xmlFile).Length > 2_000_000) return null;
+        await using var stream = File.OpenRead(xmlFile);
+        using var reader = XmlReader.Create(stream, new XmlReaderSettings
+        {
+            Async = true, DtdProcessing = DtdProcessing.Ignore, XmlResolver = null, MaxCharactersInDocument = 2_000_000
+        });
+        var document = await XDocument.LoadAsync(reader, LoadOptions.None, ct);
+        var images = new List<EmbeddedImage>();
+        var layouts = new List<PageLayout>();
+        long total = 0;
+        foreach (var element in document.Root!.Elements("page"))
+        {
+            if (!int.TryParse((string?)element.Attribute("number"), out var number) ||
+                Number(element, "width") is not { } width || width <= 0 ||
+                Number(element, "height") is not { } height || height <= 0) continue;
+            Bounds? Position(XElement item)
+            {
+                if (Number(item, "left") is not { } left || Number(item, "top") is not { } top ||
+                    Number(item, "width") is not { } w || Number(item, "height") is not { } h || w <= 0 || h <= 0)
+                    return null;
+                return new(left / width, top / height, w / width, h / height);
+            }
+            foreach (var image in element.Elements("image"))
+            {
+                var filename = Path.GetFileName((string?)image.Attribute("src"));
+                if (filename is null || !filename.StartsWith("layout-", StringComparison.Ordinal) ||
+                    Position(image) is not { } bounds) continue;
+                var path = Path.Combine(directory, filename);
+                if (!File.Exists(path)) continue;
+                var length = new FileInfo(path).Length;
+                total += length;
+                if (images.Count >= MaxImages || total > MaxTotalBytes || length > MaxImageBytes) return null;
+                var bytes = await File.ReadAllBytesAsync(path, ct);
+                if (bytes.Length < 12 || MediaStore.Detect(bytes.AsSpan(0, 12)) is not ("image/png" or "image/jpeg")) continue;
+                images.Add(new(filename, number, MediaStore.Detect(bytes.AsSpan(0, 12))!,
+                    Convert.ToBase64String(bytes), bounds));
+            }
+            var text = new List<TextPosition>();
+            foreach (var item in element.Elements("text"))
+                if (Position(item) is { } bounds && !string.IsNullOrWhiteSpace(item.Value))
+                    text.Add(new(item.Value.Trim(), bounds));
+            layouts.Add(new(number, text.ToArray()));
+        }
+        return images.Count == 0 ? null : new { count = images.Count, images, layouts };
+    }
+
+    private static double? Number(XElement element, string name) =>
+        double.TryParse((string?)element.Attribute(name), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) &&
+        double.IsFinite(number) ? number : null;
+
 }
