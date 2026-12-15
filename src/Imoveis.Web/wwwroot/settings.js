@@ -1,3 +1,5 @@
+import {mountWhatsAppSettings} from './whatsapp-cloud.js';
+import {mountCatalogSync} from './catalog-sync-settings.js';
 import {app, escape, notice, report} from './ui.js';
 import {storefrontTheme} from './storefront-theme.js';
 import {request} from './api.js';
@@ -62,7 +64,7 @@ export async function showSettings(isCurrent, activeSection = "settings-identity
       images.map(asset => imageForm(asset, asset.key === 'banner' ? settings.defaultBanner : settings[asset.key])).join('')+'</div>'+
       '<section class="box" id="settings-team"><h3>Equipe e acesso</h3>'+
       '<a class="btn alt" href="/#usuarios">Gerenciar usuários e permissões</a></section>'+
-      '<div id="settings-channels"><section class="box" id="olx-integration" hidden></section><section class="box" id="catalog-integration"><h3>Catálogo para sites parceiros</h3>'+
+      '<div id="settings-channels"><section class="box" id="catalog-sync"></section><section class="box" id="whatsapp-cloud-settings"></section><section class="box" id="olx-integration" hidden></section><section class="box" id="catalog-integration"><h3>Catálogo para sites parceiros</h3>'+
       '<a class="btn alt" href="/docs/catalogo" target="_blank" rel="noopener noreferrer">Abrir documentação da API</a>'+integrationKeyControls(catalogAccess.configured,'do catálogo')+'</section>'+
       (external?.enabled ? '<section class="box"><h3>Vitrine na sua hospedagem</h3>'+
         '<p>Baixe o pacote para usar o catálogo e a identidade da imobiliária no seu domínio.</p>'+
@@ -73,6 +75,8 @@ export async function showSettings(isCurrent, activeSection = "settings-identity
   const nav = app.querySelector('.workspace-sections');
   bindSections(nav,activeSection);
   mountOlx(app.querySelector('#olx-integration'),isCurrent);
+  mountCatalogSync(app.querySelector('#catalog-sync'),isCurrent);
+  mountWhatsAppSettings(app.querySelector('#whatsapp-cloud-settings'),isCurrent);
   bindIntegrationKey(app.querySelector('#catalog-integration'),catalogKeyPath,catalogAccess.configured,'do catálogo','token');
 
   async function change(action, message) {

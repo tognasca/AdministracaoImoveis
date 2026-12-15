@@ -26,6 +26,11 @@ static class WebStartup
         builder.Services.AddSingleton<StorefrontBrand>();
         builder.Services.AddSingleton<StorefrontMenu>();
         builder.Services.AddHostedService<PdfJobs>();
+        builder.Services.AddHostedService<CatalogSync>();
+        // The Meta verification request carries its token in the query string.
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
+        builder.Services.AddHttpClient("whatsapp-cloud", client => client.Timeout = TimeSpan.FromSeconds(15))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = MediaStore.MaxBytes + 65536);
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options =>
         {

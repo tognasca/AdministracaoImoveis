@@ -101,3 +101,7 @@ O backend da hospedagem do cliente envia `Authorization: Bearer <token>` por HTT
 - `GET /api/v1/catalogo/imoveis` retorna até 30 imóveis publicados por página. Parâmetros disponíveis: `page`, `q`, `kind`, `maxPrice` e `bedrooms`.
 - `GET /api/v1/catalogo/imoveis/{id}` retorna o anúncio publicado. Campo `photos` contém as rotas de fotos que o mesmo backend pode consultar com a chave.
 - A chave tem permissão de leitura. A cota compartilhada entre as instâncias é de 120 solicitações por minuto, por imobiliária. A API retorna `429` e `Retry-After` quando a cota acaba.
+
+## Integrações de catálogo e atendimento
+
+Em **Configurações → Canais de publicação**, configure a origem de sincronização, as chaves dos conectores, a Conta WhatsApp Cloud e o retorno VRSync. O [guia de operação dos canais](docs/integracoes-canais.md) descreve os contratos e a demonstração sem credenciais externas.

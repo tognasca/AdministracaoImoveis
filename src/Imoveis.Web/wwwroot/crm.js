@@ -1,3 +1,4 @@
+import {bindWhatsAppConversation} from './whatsapp-cloud.js';
 import {app,escape,notice,report,money} from './ui.js';
 import {adminNav,bindLogout,closePropertyOffer} from './admin-ui.js';
 import {request} from './api.js';
@@ -111,6 +112,7 @@ export async function crm(isActive, params = {queue:true, q:'', assignee:'', pag
       (lead.preferredVisitDate ? '<p>Data solicitada: '+escape(lead.preferredVisitDate.split('-').reverse().join('/'))+'</p>' : '') +
       (lead.proposedPrice != null ? '<p>Proposta: '+money(lead.proposedPrice)+(lead.proposalOperation==='rent'?'/mês':'')+'</p>' : '') +
       whatsappLink(lead.phone,lead.propertyCode) + actions(lead) +
+      '<details data-whatsapp-conversation><summary>Conversas do WhatsApp Cloud</summary><div data-whatsapp-messages></div></details>' +
       (lead.status==='won' && lead.propertyId && lead.proposalOperation ? '<button type="button" class="alt" data-close-offer>'+
         (lead.proposalOperation==='sale' ? 'Marcar como vendido' : 'Marcar como locado')+'</button>' : '')+
       '</div><label>Etapa<select name="status">'+stageOptions(lead.status)+'</select></label>' +
@@ -187,6 +189,7 @@ export async function crm(isActive, params = {queue:true, q:'', assignee:'', pag
     finally { button.disabled=false; }
   };
   for (const form of app.querySelectorAll('.crm-lead')) {
+    bindWhatsAppConversation(form.querySelector('[data-whatsapp-conversation]'),crmPath+'/'+encodeURIComponent(form.dataset.id)+'/whatsapp');
     for (const control of form.querySelectorAll('[data-lead-action]')) {
       control.onclick = async () => {
         const action = control.dataset.leadAction;

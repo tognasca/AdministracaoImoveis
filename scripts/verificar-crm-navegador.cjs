@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const {createHmac} = require('node:crypto');
 const {chromium} = require('playwright');
 function pdfFromObjects(objects) {
   let pdf = '%PDF-1.4\n';
@@ -163,6 +164,55 @@ function pdfFromObjects(objects) {
     await page.getByRole('link',{name:'Configurar canais de publicação'}).click();
     await page.getByRole('heading',{name:'Publicar imóveis na OLX (VRSync)'}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Canais de publicação'}).getAttribute('aria-pressed'),'true');
+    const syncPanel = page.locator('#catalog-sync');
+    const demoName = 'Conector navegador '+stamp;
+    await syncPanel.getByLabel('Origem do catálogo').fill(demoName);
+    await syncPanel.getByLabel('Tipo de conector').selectOption('demo');
+    await syncPanel.getByRole('button',{name:'Cadastrar conector'}).click();
+    const demo = syncPanel.locator('details').filter({hasText:demoName});
+    await demo.getByRole('button',{name:'Gerar lote simulado'}).click();
+    await demo.getByRole('button',{name:'Executar lote agora'}).click();
+    for (let attempt=0;attempt<20;attempt++) {
+      const response=await page.request.get(base+'/api/admin/integracoes/sincronizacao');
+      const connector=(await response.json()).find(item=>item.name===demoName);
+      if (connector.appliedRevision===1) break;
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+    await syncPanel.getByRole('button',{name:'Atualizar resultados'}).click();
+    await demo.locator('summary').click();
+    await demo.getByText(/1 criado/).waitFor();
+    const wa = page.locator('#whatsapp-cloud-settings');
+    await wa.getByLabel('ID do telefone').fill('1000000001');
+    await wa.getByLabel('Versão Graph').fill('v25.0');
+    await wa.getByLabel('Modelo aprovado sem variáveis').fill('primeiro_contato');
+    await wa.getByLabel('Segredo do app').fill('segredo-ficticio-navegador');
+    await wa.getByLabel('Token de acesso').fill('token-ficticio-navegador');
+    await wa.getByLabel('Token de verificação do webhook').fill('verificacao-ficticia-navegador');
+    await wa.getByLabel('Ativar canal').check();
+    await wa.getByRole('button',{name:'Salvar WhatsApp Cloud'}).click();
+    await wa.getByText('WhatsApp Cloud salvo.').waitFor();
+    assert.equal(await wa.getByLabel('Token de acesso').inputValue(),'');
+    const incomingName='Contato Cloud navegador '+stamp;
+    const incomingMessage='Gostaria de saber mais sobre o imóvel.';
+    const incomingPhone='55119888'+String(stamp).slice(-5);
+    const webhook=JSON.stringify({object:'whatsapp_business_account',entry:[{changes:[{field:'messages',value:{
+      metadata:{phone_number_id:'1000000001'},contacts:[{wa_id:incomingPhone,profile:{name:incomingName}}],
+      messages:[{type:'text',from:incomingPhone,id:'wamid.browser.'+stamp,text:{body:incomingMessage}}]
+    }}]}]});
+    const signature=createHmac('sha256','segredo-ficticio-navegador').update(webhook).digest('hex');
+    const receipt=await page.request.post(base+'/integracoes/whatsapp/webhook',{
+      headers:{'Content-Type':'application/json','X-Hub-Signature-256':'sha256='+signature},data:webhook
+    });
+    assert.equal(receipt.status(),200);
+    await page.goto(new URL('/#crm',base).href);
+    await page.locator('.crm-inbox-item').filter({hasText:incomingName}).click();
+    const waLead=page.locator('.crm-lead').filter({hasText:incomingName});
+    await waLead.getByText('Conversas do WhatsApp Cloud',{exact:true}).click();
+    await waLead.getByText(incomingMessage,{exact:true}).waitFor();
+    await page.goto(new URL('/#configuracoes?secao=canais',base).href);
+
+
+
     const feed = page.locator('#olx-feed');
     await feed.locator('[name=origin]').fill('https://imoveis.demo.test');
     await feed.locator('[name=contactName]').fill('Contato de homologação');

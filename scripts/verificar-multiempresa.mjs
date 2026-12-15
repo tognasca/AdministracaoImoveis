@@ -1,6 +1,6 @@
-import {randomUUID} from 'node:crypto';
+import {createHmac, randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
-import {request} from 'node:http';
+import {createServer, request} from 'node:http';
 import {writeFile} from 'node:fs/promises';
 
 const base = process.env.IMOVEIS_URL ?? 'http://127.0.0.1:5100';
@@ -18,6 +18,7 @@ async function call(tenant, path, status, method = 'GET', body, contentType = 'a
   const headers = {Host:tenant.host, 'X-Imoveis-Action':'1'};
   if (tenant.origin) headers.Origin = tenant.origin;
   if (tenant.platformKey) headers['X-Saas-Platform-Key'] = tenant.platformKey;
+  if (tenant.signature) headers['X-Hub-Signature-256'] = tenant.signature;
   if (tenant.token) headers.Authorization = 'Bearer '+tenant.token;
   if (tenant.cookie) headers.Cookie = tenant.cookie;
   if (data) {
@@ -59,6 +60,102 @@ await call(company('desconhecido-ci.test'),'/health',421);
 await call(first,admin+'/login',204,'POST',{username:'admin',password});
 await call({...second,cookie:first.cookie},admin+'/session',401);
 await call(second,admin+'/login',204,'POST',{username:'admin',password});
+const sync = admin+'/integracoes/sincronizacao';
+const source = 'Fornecedor de teste '+randomUUID();
+const {id:connectorId} = await call(first,sync,201,'POST',{name:source,kind:'json',minutes:1,enabled:true});
+const connector = sync+'/'+connectorId;
+const {key:connectorKey} = await call(first,connector+'/chave',200,'POST');
+const inbound = '/integracoes/sincronizacao/'+connectorId+'/lotes';
+const sender = {...company(first.host),token:connectorKey};
+const incoming = {code:'SYNC-1',title:'Casa sincronizada',kind:'Casa',district:'Centro',city:'Cotia',price:520000,bedrooms:3,size:112};
+const batch = {revision:1,properties:[incoming]};
+await call({...company(second.host),token:connectorKey},inbound,401,'POST',batch);
+await call(second,connector+'/chave',404,'POST');
+assert(!(await call(second,sync,200)).some(item=>item.id===connectorId));
+await call(sender,inbound,202,'POST',batch);
+await call(sender,inbound,204,'POST',batch);
+await call(sender,inbound,409,'POST',{...batch,properties:[]});
+assert.equal((await call(first,property+'?q=SYNC-1',200)).length,0);
+async function applySync(revision) {
+  await call(first,connector+'/executar',204,'POST');
+  for (let attempt=0;attempt<50;attempt++) {
+    const item=(await call(first,sync,200)).find(source=>source.id===connectorId);
+    if (item.appliedRevision===revision) return item.result;
+    await new Promise(resolve=>setTimeout(resolve,250));
+  }
+  assert.fail('A revisão de sincronização não foi aplicada.');
+}
+assert.equal((await applySync(1)).created,1);
+const [synced] = await call(first,property+'?q=SYNC-1',200);
+assert.equal(synced.data.status,'Rascunho');
+assert.equal(synced.data.price,incoming.price);
+await call(sender,inbound,202,'POST',{revision:2,properties:[{...incoming,price:540000}]});
+assert.equal((await applySync(2)).updated,1);
+const revised = await call(first,property+'/'+synced.id,200);
+await call(first,property+'/'+synced.id,204,'PUT',{...revised.data,title:'Alterado no painel'});
+await call(sender,inbound,202,'POST',{revision:3,properties:[{...incoming,price:560000}]});
+assert.deepEqual((await applySync(3)).conflicts,['SYNC-1']);
+const preserved = await call(first,property+'/'+synced.id,200);
+assert.equal(preserved.data.title,'Alterado no painel');
+assert.equal(preserved.data.price,540000);
+await call(sender,inbound,202,'POST',{revision:4,properties:[]});
+assert.equal((await applySync(4)).absent,1);
+await call(first,property+'/'+synced.id,200);
+await call(first,connector+'/chave',204,'DELETE');
+await call(sender,inbound,401,'POST',{revision:5,properties:[]});
+console.log('Sincronização: agendamento, replay, reconciliação, preservação e isolamento.');
+
+const whatsapp = admin+'/integracoes/whatsapp';
+const waConfig = {phoneId:'1000000001',graphVersion:'v25.0',templateName:'primeiro_contato',templateLanguage:'pt_BR',
+  enabled:true,appSecret:'segredo-ficticio-whatsapp',accessToken:'token-ficticio-whatsapp',verifyToken:'verificacao-ficticia-whatsapp'};
+const hook = '/integracoes/whatsapp/webhook';
+await call(first,whatsapp,204,'PUT',waConfig);
+const waPublic = await call(first,whatsapp,200);
+assert.equal(waPublic.phoneId,waConfig.phoneId);
+assert(!('appSecret' in waPublic) && !('accessToken' in waPublic) && !('verifyToken' in waPublic));
+const challenge = '?hub.mode=subscribe&hub.verify_token='+waConfig.verifyToken+'&hub.challenge=integracao';
+assert.equal(String(await call(company(first.host),hook+challenge,200)),'integracao');
+await call(company(second.host),hook+challenge,404);
+const waText = 'Mensagem fictícia de interesse';
+const waPhone = '5511999010010';
+const waPayload = value => Buffer.from(JSON.stringify({object:'whatsapp_business_account',
+  entry:[{changes:[{field:'messages',value:{metadata:{phone_number_id:waConfig.phoneId},...value}}]}]}));
+const waInbound = waPayload({contacts:[{wa_id:waPhone,profile:{name:'Contato Cloud'}}],
+  messages:[{id:'wamid.ficticio.in',from:waPhone,type:'text',text:{body:waText}}]});
+const sign = data => ({...company(first.host),signature:'sha256='+createHmac('sha256',waConfig.appSecret).update(data).digest('hex')});
+await call(company(first.host),hook,401,'POST',waInbound);
+await call(sign(waInbound),hook,200,'POST',waInbound);
+await call(sign(waInbound),hook,200,'POST',waInbound);
+const wxLeads = (await call(first,crm+'?q=Contato%20Cloud',200)).filter(lead=>lead.name==='Contato Cloud');
+assert.equal(wxLeads.length,1);
+const waLead = crm+'/'+wxLeads[0].id+'/whatsapp';
+assert.deepEqual((await call(first,waLead,200)).messages.map(item=>item.body),[waText]);
+assert.deepEqual((await call(second,waLead,200)).messages,[]);
+if (process.env.IMOVEIS_WHATSAPP_MOCK_PORT) {
+  const captured = [];
+  const graph = createServer(async (req,res) => {
+    let json='';
+    for await (const chunk of req) json+=chunk;
+    captured.push({url:req.url,token:req.headers.authorization,data:JSON.parse(json)});
+    res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({messages:[{id:'wamid.ficticio.out'}]}));
+  });
+  await new Promise(resolve=>graph.listen(Number(process.env.IMOVEIS_WHATSAPP_MOCK_PORT),'127.0.0.1',resolve));
+  try {
+    const requestId = randomUUID();
+    assert.equal((await call(first,waLead,200,'POST',{requestId})).state,'accepted');
+    await call(first,waLead,409,'POST',{requestId});
+    assert.equal(captured.length,1);
+    assert.equal(captured[0].url,'/v25.0/1000000001/messages');
+    assert.equal(captured[0].token,'Bearer '+waConfig.accessToken);
+    assert.equal(captured[0].data.to,waPhone);
+    assert.equal(captured[0].data.template.name,waConfig.templateName);
+    const delivery = waPayload({statuses:[{id:'wamid.ficticio.out',status:'delivered',timestamp:'1796749500'}]});
+    await call(sign(delivery),hook,200,'POST',delivery);
+    assert((await call(first,waLead,200)).messages.some(item=>item.direction==='out' && item.state==='delivered'));
+  } finally { graph.close(); }
+}
+console.log('WhatsApp Cloud: webhook autenticado, deduplicação e histórico por imobiliária.');
+
 const queue = admin+'/importacoes/pdf/lotes';
 const boundary = 'pdf-tenant-check';
 const queueUpload = Buffer.from('--'+boundary+'\r\nContent-Disposition: form-data; name="file"; filename="isolamento.pdf"'+
