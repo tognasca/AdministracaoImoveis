@@ -115,6 +115,29 @@ jobs:
             sleep 2
           done
           exit 1
+      - name: Verify production sessions behind a TLS reverse proxy
+        env:
+          Admin__Password: ci_admin_password_long_enough_2026
+          ConnectionStrings__Imoveis: Host=localhost;Port=5432;Database=imoveis_ci;Username=imoveis;Password=imoveis_ci_password
+          ASPNETCORE_URLS: http://127.0.0.1:5102
+          ASPNETCORE_ENVIRONMENT: Production
+          Saas__EnableMultiTenant: 'true'
+          Media__Path: /tmp/imoveis-ci-media
+          IMOVEIS_ADMIN_PASSWORD: ci_admin_password_long_enough_2026
+        run: |
+          dotnet run --no-build --configuration Release --project src/Imoveis.Web/Imoveis.Web.csproj > /tmp/imoveis-tls-ci.log 2>&1 &
+          app_pid=$!
+          trap 'kill "$app_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            if curl --fail --silent -H 'Host: imoveis-ci.test' http://127.0.0.1:5102/health; then
+              node scripts/verificar-https-proxy.mjs
+              exit 0
+            fi
+            if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
+            sleep 2
+          done
+          cat /tmp/imoveis-tls-ci.log
+          exit 1
       - name: Show multi-tenant API logs on failure
         if: failure()
         run: cat /tmp/imoveis-multi-ci.log || true
